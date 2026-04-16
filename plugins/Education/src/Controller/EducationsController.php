@@ -4,7 +4,7 @@ namespace Education\Controller;
 
 use ArrayObject;
 use App\Controller\AppController;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\ORM\Table;
 
 class EducationsController extends AppController {
@@ -14,7 +14,7 @@ class EducationsController extends AppController {
         $this->loadComponent('Paginator');
     }
 
-    public function beforeFilter(Event|\Cake\Event\EventInterface $event) {
+    public function beforeFilter(EventInterface $event) {
         if ($this->getPlugin() == 'Education') {
             $this->Security->setConfig('validatePost', false);
         }
@@ -63,7 +63,7 @@ class EducationsController extends AppController {
         }
     }
 
-    public function onInitialize(Event $event, Table $model, ArrayObject $extra) {
+    public function onInitialize(EventInterface $event, Table $model, ArrayObject $extra) {
         $header = __('Education');
         //POCOR-5696 start
         if($this->request->getParam('action') == 'CopySystems'){

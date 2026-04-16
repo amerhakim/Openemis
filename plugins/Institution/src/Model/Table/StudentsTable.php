@@ -5,7 +5,7 @@ namespace Institution\Model\Table;
 use ArrayObject;
 
 use Cake\Datasource\Exception\RecordNotFoundException;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\I18n\Time;
 use Cake\I18n\FrozenTime;
 use Cake\I18n\FrozenDate;
@@ -30,8 +30,9 @@ class StudentsTable extends ControllerActionTable
     const PENDING_TRANSFEROUT = -2;
     const PENDING_ADMISSION = -3;
     const PENDING_WITHDRAW = -4;
-    const PENDING_ENROLMENT = -5;//POCOR-8434
+    const PENDING_ENROLMENT = -5; //POCOR-8434
     const IN_QUEUE = -10;
+    const ALL_STATUS = -11;
 
     private $dashboardQuery = null;
     // POCOR-6129 custome fields code
@@ -48,6 +49,7 @@ class StudentsTable extends ControllerActionTable
 
     public function initialize(array $config): void
     {
+
         $this->setTable('institution_students');
         parent::initialize($config);
 
@@ -64,10 +66,14 @@ class StudentsTable extends ControllerActionTable
         $this->addBehavior('Year', ['start_date' => 'start_year', 'end_date' => 'end_year']);
         $this->addBehavior('AcademicPeriod.Period');
         $this->addBehavior('User.User');
-        $this->addBehavior('User.AdvancedNameSearchStudent');//POCOR-6647 using copy behavior of AdvancedNameSearchBehavior
+        $this->addBehavior('User.AdvancedNameSearchStudent'); //POCOR-6647 using copy behavior of AdvancedNameSearchBehavior
         $this->addBehavior('Institution.StudentCascadeDelete'); // for cascade delete on student related tables from an institution
         $this->addBehavior('AcademicPeriod.AcademicPeriod'); // to make sure it is compatible with v4
-        $this->addBehavior('User.MoodleCreateUser');
+        //POCOR-9404 not call MoodleCreateUser while importing student
+        $requestUri = $_SERVER['REQUEST_URI'] ?? '';
+        if (strpos($requestUri, 'ImportStudentAdmission') === false) {
+            $this->addBehavior('User.MoodleCreateUser');
+        }
 
         $this->addBehavior('Excel', [
             'excludes' => ['start_year', 'end_year', 'previous_institution_student_id'],
@@ -125,16 +131,27 @@ class StudentsTable extends ControllerActionTable
          * If no "belongsTo" relation from the main model is needed, include its foreign key name in AdvanceSearch->exclude options.
          */
         $advancedSearchFieldOrder = [
-            'first_name', 'middle_name', 'third_name', 'last_name',
-            'contact_number', 'identity_type', 'identity_number'
+            'first_name',
+            'middle_name',
+            'third_name',
+            'last_name',
+            'contact_number',
+            'identity_type',
+            'identity_number'
         ];
 
-        $this->addBehavior('Institution.InstitutionTab',
-            ['appliedAction' => ['Students'=>
-                ['student_status_id', 'academic_period_id',],
-        'StudentUser'=>
-            ['student_status_id',
-                'academic_period_id',]]]);
+        $this->addBehavior(
+            'Institution.InstitutionTab',
+            ['appliedAction' => [
+                'Students' =>
+                    ['student_status_id', 'academic_period_id',],
+                'StudentUser' =>
+                    [
+                        'student_status_id',
+                        'academic_period_id',
+                    ]
+            ]]
+        );
 
         $this->addBehavior('AdvanceSearch', [
             'exclude' => [
@@ -168,7 +185,7 @@ class StudentsTable extends ControllerActionTable
         $this->addBehavior('Restful.RestfulAccessControl', [
             'InstitutionStudents' => ['add']
         ]);
-        $custom_fields = TableRegistry::get($this->customFieldTableName);
+        $custom_fields = TableRegistry::getTableLocator()->get($this->customFieldTableName);
         $bigCustomFieldData = $custom_fields->find('all')->select([
             'custom_field_id' => $custom_fields->aliasfield('id'),
             'custom_field_name' => $custom_fields->aliasfield('name'),
@@ -176,25 +193,42 @@ class StudentsTable extends ControllerActionTable
             'custom_field_description' => $custom_fields->aliasfield('description')
         ])->innerJoin(
             ['StudentCustomFormsFields' => 'student_custom_forms_fields'], // Class Object => table_name
-            ['StudentCustomFormsFields.student_custom_field_id = ' . $custom_fields->aliasField('id'), // Where
-            ])
+            [
+                'StudentCustomFormsFields.student_custom_field_id = ' . $custom_fields->aliasField('id'), // Where
+            ]
+        )
             ->group($custom_fields->aliasfield('id'))
             ->toArray();
         $customFieldData = [];
-        foreach ($bigCustomFieldData as $customFieldDatum){
+        foreach ($bigCustomFieldData as $customFieldDatum) {
             $customFieldData[$customFieldDatum->custom_field_id] = $customFieldDatum;
         }
-//        $this->log('$customFieldData', 'debug');
-//        $this->log($customFieldData, 'debug');
+        //        $this->log('$customFieldData', 'debug');
+        //        $this->log($customFieldData, 'debug');
         $this->customFieldData = $customFieldData;
-        $this->addBehavior('Institution.InstitutionTab',
-            ['appliedAction' => ['Students'=>
-                ['student_status_id', 'academic_period_id',],
-        'StudentUser'=>
-            ['student_status_id',
-                'academic_period_id',]]]);
+        $this->addBehavior(
+            'Institution.InstitutionTab',
+            ['appliedAction' => [
+                'Students' =>
+                    ['student_status_id', 'academic_period_id',],
+                'StudentUser' =>
+                    [
+                        'student_status_id',
+                        'academic_period_id',
+                    ]
+            ]]
+        );
 
-        $this->setDeleteStrategy('restrict');//POCOR-8333
+        $this->setDeleteStrategy('restrict'); //POCOR-8333
+        $this->addBehavior('Configuration.CallWebhook', // POCOR-9403
+            [
+                'entity_create' => 'student_create',
+                'entity_delete' => 'student_delete',
+                'entity_update' => 'student_update',
+                'table_alias' => 'Institution.Students',
+                'contain' => []
+            ]
+        ); // for webhook
     }
 
     public function implementedEvents(): array
@@ -205,7 +239,7 @@ class StudentsTable extends ControllerActionTable
         return $events;
     }
 
-    public function getSearchableFields(Event $event, ArrayObject $searchableFields)
+    public function getSearchableFields(EventInterface $event, ArrayObject $searchableFields)
     {
         $searchableFields[] = 'student_id';
         $searchableFields[] = 'openemis_no';
@@ -219,12 +253,9 @@ class StudentsTable extends ControllerActionTable
             ->add('start_date', 'ruleCompareDate', [
                 'rule' => ['compareDate', 'end_date', false]
             ])
-            ->add('end_date', [
-            ])
-            ->add('student_status_id', [
-            ])
-            ->add('academic_period_id', [
-            ])
+            ->add('end_date', [])
+            ->add('student_status_id', [])
+            ->add('academic_period_id', [])
             ->allowEmpty('student_name')
             ->add('student_name', 'ruleStudentNotEnrolledInAnyInstitutionAndSameEducationSystem', [
                 'rule' => ['studentNotEnrolledInAnyInstitutionAndSameEducationSystem', []],
@@ -273,7 +304,7 @@ class StudentsTable extends ControllerActionTable
      * common proc to show related field with id in the index table
      * @param $tableName
      * @param $relatedField
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private static function getRelatedRecord($tableName, $relatedField)
     {
@@ -308,7 +339,7 @@ class StudentsTable extends ControllerActionTable
      */
     private static function getRelatedOptions($tableName, $order = '`order`', $where = [])
     {
-        if($tableName = 'genders'){
+        if ($tableName = 'genders') {
             $tableName = 'User.Genders';
         }
         $Table = TableRegistry::getTableLocator()->get($tableName);
@@ -326,7 +357,7 @@ class StudentsTable extends ControllerActionTable
         return null;
     }
 
-    public function onExcelBeforeQuery(Event $event, ArrayObject $settings, Query $query)
+    public function onExcelBeforeQuery(EventInterface $event, ArrayObject $settings, Query $query)
     {
         $this->setStudentStatusesArray();
 
@@ -369,12 +400,11 @@ class StudentsTable extends ControllerActionTable
         $query = $this->addStudentCustomFields($query);
 
         return $query;
-
     }
 
-    public function onExcelUpdateFields(Event $event, ArrayObject $settings, ArrayObject $fields)
+    public function onExcelUpdateFields(EventInterface $event, ArrayObject $settings, ArrayObject $fields)
     {
-        $IdentityType = TableRegistry::get('FieldOption.IdentityTypes');
+        $IdentityType = TableRegistry::getTableLocator()->get('FieldOption.IdentityTypes');
         $identity = $IdentityType->getDefaultEntity();
 
         $extraField[] = [
@@ -474,7 +504,7 @@ class StudentsTable extends ControllerActionTable
         ];
 
         //POCOR-8656 start
-         $extraField[] = [
+        $extraField[] = [
             'key' => 'student_email',
             'field' => 'student_email',
             'type' => 'string',
@@ -555,7 +585,7 @@ class StudentsTable extends ControllerActionTable
         // dump($extraField);die;
 
         // POCOR-6129 custome fields code
-        // $InfrastructureCustomFields = TableRegistry::get('student_custom_fields');
+        // $InfrastructureCustomFields = TableRegistry::getTableLocator()->get('student_custom_fields');
         // $customFieldData = $InfrastructureCustomFields->find()->select([
         //     'custom_field_id' => $InfrastructureCustomFields->aliasfield('id'),
         //     'custom_field_name' => $InfrastructureCustomFields->aliasfield('name')
@@ -566,7 +596,7 @@ class StudentsTable extends ControllerActionTable
          * Get all those custom fields of a student
          * Page: Administartion > System Setup > Custom Fields > Student > Page
          * @author Anand Malvi <anand.malvi@mail.valuecoders.com>
-         * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+         *
          * Ticket: POCOR-6531
          * Ticket: POCOR-7732
          */
@@ -589,7 +619,7 @@ class StudentsTable extends ControllerActionTable
         $fields->exchangeArray($extraField);
     }
 
-    public function onExcelGetStudentName(Event $event, Entity $entity)
+    public function onExcelGetStudentName(EventInterface $event, Entity $entity)
     {
         $studentName = [];
         ($entity->student_first_name) ? $studentName[] = $entity->student_first_name : '';
@@ -601,7 +631,7 @@ class StudentsTable extends ControllerActionTable
     }
 
     //POCOR-8830
-    public function onExcelRenderDate(Event $event, Entity $entity, $attr)
+    public function onExcelRenderDate(EventInterface $event, Entity $entity, $attr)
     {
         $field = $entity->{$attr['field']};
 
@@ -618,28 +648,27 @@ class StudentsTable extends ControllerActionTable
     }
 
     //POCOR-8830
-    public function onExcelGetStudentNationalityId(Event $event, Entity $entity)
+    public function onExcelGetStudentNationalityId(EventInterface $event, Entity $entity)
     {
         $studentId = $entity->student_id;
         $studentNationalityId = $entity->student_nationality_id;
         $nationalitiesTable = TableRegistry::getTableLocator()->get('FieldOption.Nationalities');
         $nationalities = $nationalitiesTable
-        ->find()
-        ->select(['name' => $nationalitiesTable->aliasField('name')])
-        ->where(function($exp) use ($studentNationalityId, $nationalitiesTable) {
-            if ($studentNationalityId !== null) {
-                return $exp->eq($nationalitiesTable->aliasField('id'), $studentNationalityId);
-            } else {
-                return $exp->isNull($nationalitiesTable->aliasField('id'));
-            }
-        })
-        ->first();
+            ->find()
+            ->select(['name' => $nationalitiesTable->aliasField('name')])
+            ->where(function ($exp) use ($studentNationalityId, $nationalitiesTable) {
+                if ($studentNationalityId !== null) {
+                    return $exp->eq($nationalitiesTable->aliasField('id'), $studentNationalityId);
+                } else {
+                    return $exp->isNull($nationalitiesTable->aliasField('id'));
+                }
+            })
+            ->first();
         if ($nationalities) {
             return $nationalities->name;
         } else {
             return null;
         }
-
     }
 
 
@@ -673,7 +702,7 @@ class StudentsTable extends ControllerActionTable
         $options = array_merge($options, $newOptions);
         $getInstitutions = (isset($options['getInstitutions'])) ? $options['getInstitutions'] : false;
 
-        $EducationGradesTable = TableRegistry::get('Education.EducationGrades');
+        $EducationGradesTable = TableRegistry::getTableLocator()->get('Education.EducationGrades');
 
         $options['studentId'] = $studentId;
         $enrolledRecords = $this->find('byStatus', $options)->toArray();
@@ -729,8 +758,8 @@ class StudentsTable extends ControllerActionTable
         $institutionId = $options['institution_id'];
         $periodId = $options['period_id'];
 
-        $ClassStudents = TableRegistry::get('Institution.InstitutionClassStudents');
-        $Classes = TableRegistry::get('Institution.InstitutionClasses');
+        $ClassStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionClassStudents');
+        $Classes = TableRegistry::getTableLocator()->get('Institution.InstitutionClasses');
 
         return $query
             ->select([$Classes->aliasField('name')])
@@ -788,7 +817,7 @@ class StudentsTable extends ControllerActionTable
 
 
     //Start:POCOR-6931
-    public function beforeSave(Event $event, Entity $entity, ArrayObject $options)
+    public function beforeSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         if (isset($_SERVER['REQUEST_URI'])) {
             if (strpos($_SERVER['REQUEST_URI'], "/restful/v2/Institution-Students.json") !== false) {
@@ -819,9 +848,7 @@ class StudentsTable extends ControllerActionTable
                         $entity->errors($response);
                         return false;
                     } else {
-
                     }
-
                 }
             }
         }
@@ -829,7 +856,7 @@ class StudentsTable extends ControllerActionTable
 
     //End:POCOR-6931
 
-    public function beforeAction(Event $event, ArrayObject $extra)
+    public function beforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('previous_institution_student_id', ['type' => 'hidden']);
         $this->setInstitutionID();
@@ -862,11 +889,12 @@ class StudentsTable extends ControllerActionTable
         // End POCOR-5188
 
     }
+
     /**
      * @param Entity $entity
      * POCOR-8333 -- Initialize for delete.
      */
-    public function deleteOnInitialize(Event $event, Entity $entity, Query $query, ArrayObject $extra)
+    public function deleteOnInitialize(EventInterface $event, Entity $entity, Query $query, ArrayObject $extra)
     {
         $student_id = $entity->student_id;
         $student = $this->Users->get($entity->student_id);
@@ -874,90 +902,64 @@ class StudentsTable extends ControllerActionTable
 
         $SecurityGroupUsersTbl = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
         $associatedStudentRecordsCount = $SecurityGroupUsersTbl->find()
-        ->where([
-            $SecurityGroupUsersTbl->aliasField('security_user_id') => $student_id,
-        ])
-        ->count();
+            ->where([
+                $SecurityGroupUsersTbl->aliasField('security_user_id') => $student_id,
+            ])
+            ->count();
         $extra['associatedRecords'][] = ['model' => 'SecurityGroupUsers', 'count' => $associatedStudentRecordsCount];
 
         $UserActivitiesTbl = TableRegistry::getTableLocator()->get('User.UserActivities');
         $associatedActivitiesRecordsCount = $UserActivitiesTbl->find()
-        ->where([
-            $UserActivitiesTbl->aliasField('security_user_id') => $student_id,
-        ])
-        ->count();
+            ->where([
+                $UserActivitiesTbl->aliasField('security_user_id') => $student_id,
+            ])
+            ->count();
         $extra['associatedRecords'][] = ['model' => 'UserActivities', 'count' => $associatedActivitiesRecordsCount];
 
         $StudentCustomFieldValuesTbl = TableRegistry::getTableLocator()->get('StudentCustomField.StudentCustomFieldValues');
         $associatedStudentCustomRecordsCount = $StudentCustomFieldValuesTbl->find()
-        ->where([
-            $StudentCustomFieldValuesTbl->aliasField('student_id') => $student_id,
-        ])
-        ->count();
+            ->where([
+                $StudentCustomFieldValuesTbl->aliasField('student_id') => $student_id,
+            ])
+            ->count();
         $extra['associatedRecords'][] = ['model' => 'StudentCustomFieldValues', 'count' => $associatedStudentCustomRecordsCount];
 
         $StudentAdmissionTbl = TableRegistry::getTableLocator()->get('Institution.StudentAdmission');
         $associatedStudentAdmissionRecordsCount = $StudentAdmissionTbl->find()
-        ->where([
-            $StudentAdmissionTbl->aliasField('student_id') => $student_id,
-        ])
-        ->count();
+            ->where([
+                $StudentAdmissionTbl->aliasField('student_id') => $student_id,
+            ])
+            ->count();
         $extra['associatedRecords'][] = ['model' => 'StudentAdmission', 'count' => $associatedStudentAdmissionRecordsCount];
 
         $StudentSurveysTbl = TableRegistry::getTableLocator()->get('Student.StudentSurveys');
         $associatedStudentSurveysRecordsCount = $StudentSurveysTbl->find()
-        ->where([
-            $StudentSurveysTbl->aliasField('student_id') => $student_id,
-        ])
-        ->count();
+            ->where([
+                $StudentSurveysTbl->aliasField('student_id') => $student_id,
+            ])
+            ->count();
         $extra['associatedRecords'][] = ['model' => 'InstitutionStudentSurveys', 'count' => $associatedStudentSurveysRecordsCount];
 
         $StudentStatusUpdatesTbl = TableRegistry::getTableLocator()->get('Institution.StudentStatusUpdates');
         $associatedStudentStatusUpdatesRecordsCount = $StudentStatusUpdatesTbl->find()
-        ->where([
-            $StudentStatusUpdatesTbl->aliasField('security_user_id') => $student_id,
-        ])
-        ->count();
+            ->where([
+                $StudentStatusUpdatesTbl->aliasField('security_user_id') => $student_id,
+            ])
+            ->count();
         $extra['associatedRecords'][] = ['model' => 'StudentStatusUpdates', 'count' => $associatedStudentStatusUpdatesRecordsCount];
     }
 
     /**
-     * @param Event $event
+     * @param EventInterface $event
      * @param Entity $entity
      * POCOR-8333 -- before delete
      */
-    public function beforeDelete(Event $event, Entity $entity)
+    public function beforeDelete(EventInterface $event, Entity $entity)
     {
         $student_id = !empty($entity->student_id) ? $entity->student_id : NULL;
-        $institution_id = !empty($entity->institution_id) ? $entity->institution_id : 0;
-        $result = $this->checkStudentRecords($entity);
-        // if ($result) {
-        //     // POCOR-8411 start
-        //     try {
-        //         $this->Alert->error('general.delete.restrictDeleteBecauseAssociation', ['reset' => true]);
-        //     } catch (\Exception $exception) {
-        //         Log::error(__FUNCTION__ . ':' . $exception->getMessage());
-        //     }
-        //     // POCOR-8411 end
-        //     $event->stopPropagation();
-        //     return $this->controller->redirect($this->url('remove'));
-        // } else {
-            $body = array();
-            $institution_student_id = !empty($entity->id) ? $entity->id : NULL;
-            $body = [
-                'institution_student_id' => $student_id,
-                'institution_id' => $institution_id,
-            ];
-            $affected = $this->removeIndividualChildRecords($student_id, $institution_student_id);
-            // $this->log("removed $affected security records", 'debug');
-            if (!empty($this->action) && $this->action == 'remove') {
-                $Webhooks = TableRegistry::get('Webhook.Webhooks');
-                if ($this->Auth->user()) {
-                    $username = $this->Auth->user()['username'];
-                    $Webhooks->triggerShell('student_delete', ['username' => $username], $body);
-                }
-            }
-        //}
+        $institution_student_id = !empty($entity->id) ? $entity->id : NULL;
+        $this->removeIndividualChildRecords($student_id);
+
     }
 
     /**
@@ -974,50 +976,50 @@ class StudentsTable extends ControllerActionTable
 
             $SecurityGroupUsersTbl = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
             $associatedStudentRecordsCount = $SecurityGroupUsersTbl->find()
-            ->where([
-                $SecurityGroupUsersTbl->aliasField('security_user_id') => $student_id,
-            ])
-            ->count();
+                ->where([
+                    $SecurityGroupUsersTbl->aliasField('security_user_id') => $student_id,
+                ])
+                ->count();
             $checkAllRecords['associatedRecords'][] = ['model' => 'SecurityGroupUsers', 'count' => $associatedStudentRecordsCount];
 
             $UserActivitiesTbl = TableRegistry::getTableLocator()->get('User.UserActivities');
             $associatedActivitiesRecordsCount = $UserActivitiesTbl->find()
-            ->where([
-                $UserActivitiesTbl->aliasField('security_user_id') => $student_id,
-            ])
-            ->count();
+                ->where([
+                    $UserActivitiesTbl->aliasField('security_user_id') => $student_id,
+                ])
+                ->count();
             $checkAllRecords['associatedRecords'][] = ['model' => 'UserActivities', 'count' => $associatedActivitiesRecordsCount];
 
             $StudentCustomFieldValuesTbl = TableRegistry::getTableLocator()->get('StudentCustomField.StudentCustomFieldValues');
             $associatedStudentCustomRecordsCount = $StudentCustomFieldValuesTbl->find()
-            ->where([
-                $StudentCustomFieldValuesTbl->aliasField('student_id') => $student_id,
-            ])
-            ->count();
+                ->where([
+                    $StudentCustomFieldValuesTbl->aliasField('student_id') => $student_id,
+                ])
+                ->count();
             $checkAllRecords['associatedRecords'][] = ['model' => 'StudentCustomFieldValues', 'count' => $associatedStudentCustomRecordsCount];
 
             $StudentAdmissionTbl = TableRegistry::getTableLocator()->get('Institution.StudentAdmission');
             $associatedStudentAdmissionRecordsCount = $StudentAdmissionTbl->find()
-            ->where([
-                $StudentAdmissionTbl->aliasField('student_id') => $student_id,
-            ])
-            ->count();
+                ->where([
+                    $StudentAdmissionTbl->aliasField('student_id') => $student_id,
+                ])
+                ->count();
             $checkAllRecords['associatedRecords'][] = ['model' => 'StudentAdmission', 'count' => $associatedStudentAdmissionRecordsCount];
 
             $StudentSurveysTbl = TableRegistry::getTableLocator()->get('Student.StudentSurveys');
             $associatedStudentSurveysRecordsCount = $StudentSurveysTbl->find()
-            ->where([
-                $StudentSurveysTbl->aliasField('student_id') => $student_id,
-            ])
-            ->count();
+                ->where([
+                    $StudentSurveysTbl->aliasField('student_id') => $student_id,
+                ])
+                ->count();
             $checkAllRecords['associatedRecords'][] = ['model' => 'InstitutionStudentSurveys', 'count' => $associatedStudentSurveysRecordsCount];
 
             $StudentStatusUpdatesTbl = TableRegistry::getTableLocator()->get('Institution.StudentStatusUpdates');
             $associatedStudentStatusUpdatesRecordsCount = $StudentStatusUpdatesTbl->find()
-            ->where([
-                $StudentStatusUpdatesTbl->aliasField('security_user_id') => $student_id,
-            ])
-            ->count();
+                ->where([
+                    $StudentStatusUpdatesTbl->aliasField('security_user_id') => $student_id,
+                ])
+                ->count();
             $checkAllRecords['associatedRecords'][] = ['model' => 'StudentStatusUpdates', 'count' => $associatedStudentStatusUpdatesRecordsCount];
 
             if (!empty($checkAllRecords)) {
@@ -1033,7 +1035,7 @@ class StudentsTable extends ControllerActionTable
     }
 
     // comment by Abhinav POCOR-8333 - Old code V3
-    // public function onBeforeDelete(Event $event, Entity $entity, ArrayObject $extra)
+    // public function onBeforeDelete(EventInterface $event, Entity $entity, ArrayObject $extra)
     // {
     //     $studentStatuses = $this->StudentStatuses->findCodeList();
     //     // if user tries to delete record that is not enrolled
@@ -1052,7 +1054,7 @@ class StudentsTable extends ControllerActionTable
     //     $affected = $this->removeIndividualChildRecords($student_id, $institution_student_id);
     //     //        $this->log("removed $affected security records", 'debug');
     //     if (!empty($this->action) && $this->action == 'remove') {
-    //         $Webhooks = TableRegistry::get('Webhook.Webhooks');
+    //         $Webhooks = TableRegistry::getTableLocator()->get('Webhook.Webhooks');
     //         if ($this->Auth->user()) {
     //             $username = $this->Auth->user()['username'];
     //             $Webhooks->triggerShell('student_delete', ['username' => $username], $body);
@@ -1060,7 +1062,7 @@ class StudentsTable extends ControllerActionTable
     //     }
     // }
 
-    private function removeIndividualChildRecords($student_id, $institution_student_id)
+    private function removeIndividualChildRecords($student_id)
     {
         $affected = 0;
         if ($student_id) {
@@ -1163,7 +1165,7 @@ class StudentsTable extends ControllerActionTable
         return $affected;
     }
 
-    public function indexBeforeAction(Event $event, ArrayObject $extra)
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         // permission checking for import button
         $hasImportAdmissionPermission = $this->AccessControl->check(['Institutions', 'ImportStudentAdmission', 'add']);
@@ -1208,18 +1210,21 @@ class StudentsTable extends ControllerActionTable
         // To redirect to Pending statuses page
         $pendingStatuses = [
             self::PENDING_ADMISSION => 'StudentAdmission',
-            self::PENDING_ENROLMENT => 'StudentEnrolment',//POCOR-8434
+            self::PENDING_ENROLMENT => 'StudentEnrolment', //POCOR-8434
             self::PENDING_TRANSFERIN => 'StudentTransferIn',
             self::PENDING_TRANSFEROUT => 'StudentTransferOut',
             self::PENDING_WITHDRAW => 'StudentWithdraw',
             self::IN_QUEUE => 'StudentStatusUpdates',
+
         ];
 
         if (array_key_exists($selectedStatus, $pendingStatuses)) {
-            $url = ['plugin' => 'Institution',
+            $url = [
+                'plugin' => 'Institution',
                 'controller' => 'Institutions',
                 '0' => 'index',
-                '1' => $encodedQueryString];
+                '1' => $encodedQueryString
+            ];
             $url['action'] = $pendingStatuses[$selectedStatus];
             $event->stopPropagation();
             return $this->controller->redirect($url);
@@ -1272,7 +1277,7 @@ class StudentsTable extends ControllerActionTable
         }
 
         //POCOR-6248 starts
-        $ConfigItemTable = TableRegistry::get('Configuration.ConfigItems');
+        $ConfigItemTable = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $ConfigItem = $ConfigItemTable
             ->find()
             ->where([
@@ -1346,7 +1351,7 @@ class StudentsTable extends ControllerActionTable
         //POCOR-6248 ends
     }
 
-    public function indexBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function indexBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
         $request = $this->request;
 
@@ -1359,27 +1364,37 @@ class StudentsTable extends ControllerActionTable
         $this->setPreviousStudents();
 
         $query->contain(['EducationGrades']);
+
+        //POCOR-9410 -- Only fetch ACTIVE users from security_users
+        $query->where([
+            $this->Users->aliasField('status') => 1
+        ]);
+
         // Student Statuses
-        list($statusOptions, $selectedStatus) = $this->setStatusOptions();
+        list($statusOptions, $selectedStatus, $defaultStatusKey) = $this->setStatusOptions(); //POCOR-9369
 
         // Academic Periods
         $academicPeriodOptions = $this->AcademicPeriods->getYearList();
 
         // Education Grades
-        $InstitutionEducationGrades = TableRegistry::get('Institution.InstitutionGrades');
+        $InstitutionEducationGrades = TableRegistry::getTableLocator()->get('Institution.InstitutionGrades');
         $session = $this->Session;
         $institutionId = $this->institution_id;
         $selectedAcademicPeriod = $this->queryString('academic_period_id', $academicPeriodOptions);
         //POCOR-8092::start
         if (!empty($request->getQuery('academic_period_id'))) {
             $selectedAcademicPeriod = $request->getQuery('academic_period_id');
-        }else{
-            $existCurrentAcademicStudent = $this->find('all',
-                ['conditions'=>[
-                    'academic_period_id' => $this->AcademicPeriods->getCurrent(),
-                    'institution_id' => $institutionId]
-                ])->toArray();
-            if($existCurrentAcademicStudent){
+        } else {
+            $existCurrentAcademicStudent = $this->find(
+                'all',
+                [
+                    'conditions' => [
+                        'academic_period_id' => $this->AcademicPeriods->getCurrent(),
+                        'institution_id' => $institutionId
+                    ]
+                ]
+            )->toArray();
+            if ($existCurrentAcademicStudent) {
                 $selectedAcademicPeriod = $this->AcademicPeriods->getCurrent();
             }
             //POCOR-8801::start
@@ -1389,20 +1404,20 @@ class StudentsTable extends ControllerActionTable
             //POCOR-8801::end
         }
         //POCOR-8092::end
-        $selectedStatus = $this->queryString('status_id', $statusOptions);
         $educationGradesOptions = $InstitutionEducationGrades
             ->find('list', [
                 'keyField' => 'id',
                 'valueField' => 'name'
             ])
             ->select([
-               'id' => 'EducationGrades.id', 'name' => 'EducationGrades.name'
+                'id' => 'EducationGrades.id',
+                'name' => 'EducationGrades.name'
             ])
             //->contain(['EducationGrades'])
             ->contain(['EducationGrades.EducationProgrammes.EducationCycles.EducationLevels.EducationSystems'])
             ->where(['institution_id' => $institutionId])
             ->where(['EducationSystems.academic_period_id IS' => $selectedAcademicPeriod])
-            ->order(['EducationGrades.name' => 'ASC'])//POCOR-7247
+            ->order(['EducationGrades.name' => 'ASC']) //POCOR-7247
             ->group('education_grade_id')
             ->toArray();
 
@@ -1455,26 +1470,57 @@ class StudentsTable extends ControllerActionTable
              * @ticket POCOR-6532
              */
             // Starts POCOR-6532
-            $UserIdentitiesnumber = TableRegistry::get('User.Identities');
+            $UserIdentitiesnumber = TableRegistry::getTableLocator()->get('User.Identities');
             $useridentites = $UserIdentitiesnumber->aliasField('number');
 
             $query = $this->addSearchConditions($query, ['alias' => 'Users', 'aliasidentity' => 'Identities', 'searchTerm' => $search]);
             // Ends POCOR-6532
-            $query->where([$this->aliasField('student_status_id') => $selectedStatus]);
+            //POCOR-8105  START
+            if ($selectedStatus == -11) {
+                // When showing all statuses, limit to latest per student
+                $subQuery = $this->find()
+                    ->select(['max_id' => 'MAX(id)'])
+                    ->where([
+                        'institution_id' => $this->institution_id,
+                        'academic_period_id' => $selectedAcademicPeriod
+                    ])
+                    ->group('student_id');
+
+                $query->where([$this->aliasField('id') . ' IN' => $subQuery]);
+            } else {
+                $query->where([$this->aliasField('student_status_id') => $selectedStatus]);
+            }
+            //POCOR-8105  END
         } else {
             //POCOR-5690 remove check isAdvancedSearchEnabled for search data from list
             //if (!$this->isAdvancedSearchEnabled() && $selectedStatus != -1) {
-            if ($selectedStatus != -1) {
+            // if ($selectedStatus != -1) {
+            //     $query->where([$this->aliasField('student_status_id') => $selectedStatus]);
+            // }
+            //POCOR-8105  START
+            if ($selectedStatus == -11) {
+                // When showing all statuses, limit to latest per student
+                $subQuery = $this->find()
+                    ->select(['max_id' => 'MAX(id)'])
+                    ->where([
+                        'institution_id' => $this->institution_id,
+                        'academic_period_id' => $selectedAcademicPeriod
+                    ])
+                    ->group('student_id');
+
+                $query->where([$this->aliasField('id') . ' IN' => $subQuery]);
+            } elseif ($selectedStatus != -1) {
                 $query->where([$this->aliasField('student_status_id') => $selectedStatus]);
             }
+            //POCOR-8105  END
         }
 
         //select specific field that is used on the page, photo_content is generated by LazyEagerLoader (javascript)
         //the rest of fields are called by onGet function.
         //POCOR-6248 starts
-        $IdentityTypes = TableRegistry::get('FieldOption.IdentityTypes');
-        $UserIdentities = TableRegistry::get('User.Identities');
-        $ConfigItemTable = TableRegistry::get('Configuration.ConfigItems');
+        $IdentityTypes = TableRegistry::getTableLocator()->get('FieldOption.IdentityTypes');
+        $UserIdentities = TableRegistry::getTableLocator()->get('User.Identities');
+        $ConfigItemTable = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $ConfigItem = $ConfigItemTable
             ->find()
             ->where([
@@ -1490,7 +1536,7 @@ class StudentsTable extends ControllerActionTable
             if (!empty($typesIdentity)) {
                 $query
                     ->select([
-                        'student_id',//POCOR-7485 don't remove
+                        'student_id', //POCOR-7485 don't remove
                         $this->aliasField('id'),
                         'Users.id',
                         'Users.openemis_no',
@@ -1534,7 +1580,7 @@ class StudentsTable extends ControllerActionTable
             }
         } else {
             $query->select([
-                'student_id',//POCOR-7485 don't remove
+                'student_id', //POCOR-7485 don't remove
                 $this->aliasField('id'),
                 'Users.id',
                 'Users.openemis_no',
@@ -1557,15 +1603,17 @@ class StudentsTable extends ControllerActionTable
                     $IdentityTypes->aliasField('id = ') . $UserIdentities->aliasField('identity_type_id')
                 ]);
             //POCOR-6645 ends
-        }//POCOR-6248 ends
+        } //POCOR-6248 ends
 
         // POCOR-2869 implemented to hide the retrieval of records from another school resulting in duplication - proper fix will be done in SOJOR-437
-        $query->group([$this->aliasField('student_id'),
+        $query->group([
+            $this->aliasField('student_id'),
             $this->aliasField('academic_period_id'),
             $this->aliasField('institution_id'),
             $this->aliasField('education_grade_id'),
             $this->aliasField('student_status_id'),
-            $this->aliasField('previous_institution_student_id')])
+            $this->aliasField('previous_institution_student_id')
+        ])
             ->order([$this->Users->aliasField('first_name')]);
 
         // POCOR-2547 sort list of staff and student by name
@@ -1577,13 +1625,13 @@ class StudentsTable extends ControllerActionTable
             ]);
         }
 
-        $this->controller->set(compact('statusOptions', 'academicPeriodOptions', 'educationGradesOptions', 'selectedAcademicPeriod'));
+        $this->controller->set(compact('statusOptions', 'academicPeriodOptions', 'educationGradesOptions', 'selectedAcademicPeriod', 'defaultStatusKey')); //POCOR-9369
     }
 
     //POCOR-6248 starts
     public function getIdentityTypeData($value_selection)
     {
-        $IdentityTypes = TableRegistry::get('FieldOption.IdentityTypes');
+        $IdentityTypes = TableRegistry::getTableLocator()->get('FieldOption.IdentityTypes');
         $typesIdentity = $IdentityTypes
             ->find()
             ->select([
@@ -1595,58 +1643,58 @@ class StudentsTable extends ControllerActionTable
             ])
             ->first();
         return $typesIdentity;
-    }//POCOR-6248 ends
+    } //POCOR-6248 ends
 
-    public function indexAfterAction(Event $event, Query $query, ResultSet $resultSet, ArrayObject $extra)
+    public function indexAfterAction(EventInterface $event, Query $query, ResultSet $resultSet, ArrayObject $extra)
     {
-//        foreach ($query->toArray() as $key => $value) {
-//            $periodId = $value['academic_period']['id'];//POCOR-6530
-//            $InstitutionStudents = TableRegistry::get('InstitutionStudents');
-//
-//            $InstitutionStudentsCurrentData = $InstitutionStudents
-//                ->find()
-//                ->select([
-//                    'InstitutionStudents.id', 'InstitutionStudents.student_status_id', 'InstitutionStudents.previous_institution_student_id'
-//                ])
-//                ->where([
-//                    $InstitutionStudents->aliasField('student_id') => $value["_matchingData"]["Users"]->id,
-//                    $InstitutionStudents->aliasField('academic_period_id') => $periodId //POCOR-6530
-//                ])
-//                ->order([$InstitutionStudents->aliasField('InstitutionStudents.created') => 'DESC'])
-//                ->autoFields(true)
-//                ->first();
-//            /*POCOR-6400 POCOR-7792 starts*/
-//            if (!empty($InstitutionStudentsCurrentData->previous_institution_student_id)) {
-//                $studentStatusId = $InstitutionStudentsCurrentData->student_status_id;
-//                $statuses = $this->StudentStatuses->findCodeList();
-//                $code = array_search($studentStatusId, $statuses);
-//                $repeatedStatusID = $statuses['REPEATED'];
-//
-//                if ($code != 'WITHDRAWN' && $code != 'TRANSFERRED' && $code != 'PROMOTED') {
-//                    /**POCOR-6530 starts */
-//                    $previousPeriodId = $periodId - 1;
-//                    $previousInstitutionStudentId = $InstitutionStudentsCurrentData->previous_institution_student_id;
-//                    $previousYearRecord = $InstitutionStudents
-//                        ->find()
-//                        ->select([
-//                            'InstitutionStudents.id', 'InstitutionStudents.student_status_id'
-//                        ])
-//                        ->where([
-//                            $InstitutionStudents->aliasField('academic_period_id <') => $periodId,
-//                            $InstitutionStudents->aliasField('id') => $previousInstitutionStudentId
-//                        ])->first();
-//                    /**POCOR-6530 ends */
-//                    if (!empty($previousYearRecord) && $previousYearRecord->student_status_id == $repeatedStatusID) {
-//                        $query->toArray()[$key]->student_status->name = "Enrolled (Repeater)";
-//                    }
-//                }
-//            }
-//            /*POCOR-6400 ends*/
-//        }
+        //        foreach ($query->toArray() as $key => $value) {
+        //            $periodId = $value['academic_period']['id'];//POCOR-6530
+        //            $InstitutionStudents = TableRegistry::getTableLocator()->get('InstitutionStudents');
+        //
+        //            $InstitutionStudentsCurrentData = $InstitutionStudents
+        //                ->find()
+        //                ->select([
+        //                    'InstitutionStudents.id', 'InstitutionStudents.student_status_id', 'InstitutionStudents.previous_institution_student_id'
+        //                ])
+        //                ->where([
+        //                    $InstitutionStudents->aliasField('student_id') => $value["_matchingData"]["Users"]->id,
+        //                    $InstitutionStudents->aliasField('academic_period_id') => $periodId //POCOR-6530
+        //                ])
+        //                ->order([$InstitutionStudents->aliasField('InstitutionStudents.created') => 'DESC'])
+        //                ->autoFields(true)
+        //                ->first();
+        //            /*POCOR-6400 POCOR-7792 starts*/
+        //            if (!empty($InstitutionStudentsCurrentData->previous_institution_student_id)) {
+        //                $studentStatusId = $InstitutionStudentsCurrentData->student_status_id;
+        //                $statuses = $this->StudentStatuses->findCodeList();
+        //                $code = array_search($studentStatusId, $statuses);
+        //                $repeatedStatusID = $statuses['REPEATED'];
+        //
+        //                if ($code != 'WITHDRAWN' && $code != 'TRANSFERRED' && $code != 'PROMOTED') {
+        //                    /**POCOR-6530 starts */
+        //                    $previousPeriodId = $periodId - 1;
+        //                    $previousInstitutionStudentId = $InstitutionStudentsCurrentData->previous_institution_student_id;
+        //                    $previousYearRecord = $InstitutionStudents
+        //                        ->find()
+        //                        ->select([
+        //                            'InstitutionStudents.id', 'InstitutionStudents.student_status_id'
+        //                        ])
+        //                        ->where([
+        //                            $InstitutionStudents->aliasField('academic_period_id <') => $periodId,
+        //                            $InstitutionStudents->aliasField('id') => $previousInstitutionStudentId
+        //                        ])->first();
+        //                    /**POCOR-6530 ends */
+        //                    if (!empty($previousYearRecord) && $previousYearRecord->student_status_id == $repeatedStatusID) {
+        //                        $query->toArray()[$key]->student_status->name = "Enrolled (Repeater)";
+        //                    }
+        //                }
+        //            }
+        //            /*POCOR-6400 ends*/
+        //        }
         $this->dashboardQuery = clone $query;
     }
 
-    public function viewBeforeAction(Event $event, ArrayObject $extra)
+    public function viewBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('photo_content', ['type' => 'image', 'before' => 'openemis_no']);
         $this->field('openemis_no', ['type' => 'readonly', 'order' => 1]);
@@ -1654,7 +1702,7 @@ class StudentsTable extends ControllerActionTable
         $extra['toolbarButtons']['back']['url']['action'] = 'StudentProgrammes';
     }
 
-    public function viewAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function viewAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         $studentStatusId = $entity->student_status_id;
         $statuses = $this->StudentStatuses->findCodeList();
@@ -1664,9 +1712,13 @@ class StudentsTable extends ControllerActionTable
             $this->field('reason', ['type' => 'custom_status_reason']);
             $this->field('comment');
             $this->setFieldOrder([
-                'photo_content', 'openemis_no', 'student_id', 'student_status_id', 'reason', 'comment'
+                'photo_content',
+                'openemis_no',
+                'student_id',
+                'student_status_id',
+                'reason',
+                'comment'
             ]);
-
         }
 
         if ($code != 'CURRENT') { // only enrolled students can be edited or removed
@@ -1679,12 +1731,12 @@ class StudentsTable extends ControllerActionTable
         $this->setupTabElements($entity);
     }
 
-    public function editBeforeQuery(Event $event, Query $query)
+    public function editBeforeQuery(EventInterface $event, Query $query)
     {
         $query->contain(['Users', 'EducationGrades', 'AcademicPeriods', 'StudentStatuses']);
     }
 
-    public function editAfterAction(Event $event, Entity $entity)
+    public function editAfterAction(EventInterface $event, Entity $entity)
     {
         // Start PHPOE-1897
         $statuses = $this->StudentStatuses->findCodeList();
@@ -1719,7 +1771,7 @@ class StudentsTable extends ControllerActionTable
         }
     }
 
-    public function afterAction(Event $event, ArrayObject $extra)
+    public function afterAction(EventInterface $event, ArrayObject $extra)
     {
         if ($this->action == 'index') {
             $InstitutionArray = [];
@@ -1751,10 +1803,11 @@ class StudentsTable extends ControllerActionTable
             $queryString = $this->getQueryString();
             $encodedQueryString = $this->paramsEncode($queryString);
             $indexElements[] = ['name' => 'Institution.Students/controls', 'data' => [
-                'encodedQueryString' => $encodedQueryString], 'options' => [], 'order' => 0];
+                'encodedQueryString' => $encodedQueryString
+            ], 'options' => [], 'order' => 0];
 
             if (!$this->isAdvancedSearchEnabled()) { //function to determine whether dashboard should be shown or not
-                $AcademicPeriod = TableRegistry::get('AcademicPeriod.AcademicPeriods');
+                $AcademicPeriod = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
                 $currentYearId = $AcademicPeriod->getCurrent();
                 $periodId = $this->request->getQuery('academic_period_id');
                 if ($currentYearId == $periodId) {
@@ -1783,15 +1836,15 @@ class StudentsTable extends ControllerActionTable
         }
     }
 
-    public function afterSave(Event $event, Entity $entity, ArrayObject $options)
+    public function afterSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         $listeners = [
-            TableRegistry::get('Institution.StudentUser'), // POCOR-8917
-            TableRegistry::get('Institution.StudentAdmission'),
-            TableRegistry::get('Institution.StudentTransferIn'),
-            TableRegistry::get('Institution.StudentTransferOut'),
-            TableRegistry::get('Institution.InstitutionClassStudents'),
-            TableRegistry::get('Institution.InstitutionSubjectStudents'),
+            TableRegistry::getTableLocator()->get('Institution.StudentUser'), // POCOR-8917
+            TableRegistry::getTableLocator()->get('Institution.StudentAdmission'),
+            TableRegistry::getTableLocator()->get('Institution.StudentTransferIn'),
+            TableRegistry::getTableLocator()->get('Institution.StudentTransferOut'),
+            TableRegistry::getTableLocator()->get('Institution.InstitutionClassStudents'),
+            TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStudents'),
             $this->Users
         ];
         $this->dispatchEventToModels('Model.Students.afterSave', [$entity], $this, $listeners);
@@ -1817,202 +1870,9 @@ class StudentsTable extends ControllerActionTable
                 );
             }
         }
-
-        if ($entity->isNew()) {
-            $bodyData = $this->find('all',
-                ['contain' => [
-                    'Institutions',
-                    'EducationGrades',
-                    'AcademicPeriods',
-                    'StudentStatuses',
-                    'Users',
-                    'Users.Genders',
-                    'Users.MainNationalities',
-                    'Users.Identities.IdentityTypes',
-                    'Users.AddressAreas',
-                    'Users.BirthplaceAreas',
-                    'Users.Contacts.ContactTypes'
-                ],
-                ])->where([
-                $this->aliasField('student_id') => $entity->student_id
-            ]);
-            if (!empty($bodyData)) {
-                foreach ($bodyData as $key => $value) {
-                    $user_id = $value->user->id;
-                    $openemis_no = $value->user->openemis_no;
-                    $first_name = $value->user->first_name;
-                    $middle_name = $value->user->middle_name;
-                    $third_name = $value->user->third_name;
-                    $last_name = $value->user->last_name;
-                    $preferred_name = $value->user->preferred_name;
-                    $gender = $value->user->gender->name;
-                    $nationality = $value->user->main_nationality->name;
-                    // POCOR-6283 start
-                    $dateOfBirth = $value->user->date_of_birth;
-                    // commented because date can be converted directly no need to use loop
-                    /* if(!empty($value->user->date_of_birth)) {
-                        foreach ($value->user->date_of_birth as $key => $date) {
-                            $dateOfBirth = $date;
-                        }
-                    } */
-                    // POCOR-6283 end
-                    $address = $value->user->address;
-                    $postalCode = $value->user->postal_code;
-                    $addressArea = $value->user->address_area->name;
-                    $birthplaceArea = $value->user->birthplace_area->name;
-                    $role = $value->user->is_student;
-
-                    $contactValue = [];
-                    $contactType = [];
-                    if (!empty($value->user['contacts'])) {
-                        foreach ($value->user['contacts'] as $key => $contact) {
-                            $contactValue[] = $contact->value;
-                            $contactType[] = $contact->contact_type->name;
-                        }
-                    }
-
-                    $identityNumber = [];
-                    $identityType = [];
-                    if (!empty($value->user['identities'])) {
-                        foreach ($value->user['identities'] as $key => $identity) {
-                            $identityNumber[] = $identity->number;
-                            $identityType[] = $identity->identity_type->name;
-                        }
-                    }
-
-                    $username = $value->user->username;
-                    $institution_id = $value->institution->id;
-                    $institutionName = $value->institution->name;
-                    $institutionCode = $value->institution->code;
-                    $educationGrade = $value->education_grade->name;
-                    $academicCode = $value->academic_period->code;
-                    $academicGrade = $value->academic_period->name;
-                    $studentStatus = $value->student_status->name;
-                    if (!empty($value->start_date)) {
-                        $i = 0;
-                        foreach ($value->start_date as $key => $date) {
-                            if ($i == 0) {
-                                $startDate = $date;
-                            }
-                            $i++;
-                        }
-                    }
-
-                    if (!empty($value->end_date)) {
-                        $i = 0;
-                        foreach ($value->end_date as $key => $date) {
-                            if ($i == 0) {
-                                $endDate = $date;
-                                $i++;
-                            }
-                        }
-                    }
-                }
-            }
-            $bodys = array();
-            $bodys = [
-                'security_users_id' => !empty($user_id) ? $user_id : NULL,
-                'security_users_openemis_no' => !empty($openemis_no) ? $openemis_no : NULL,
-                'security_users_first_name' =>	!empty($first_name) ? (str_replace("'","`",$first_name)) : NULL,
-				'security_users_middle_name' => !empty($middle_name) ? (str_replace("'","`",$middle_name)) : NULL,
-				'security_users_third_name' => !empty($third_name) ? (str_replace("'","`",$third_name)) : NULL,
-				'security_users_last_name' => !empty($last_name) ? (str_replace("'","`",$last_name)) : NULL,
-				'security_users_preferred_name' => !empty($preferred_name) ? (str_replace("'","`",$preferred_name)) : NULL,
-                'security_users_gender' => !empty($gender) ? $gender : NULL,
-                'security_users_date_of_birth' => !empty($dateOfBirth) ? date("d-m-Y", strtotime($dateOfBirth)) : NULL,
-                'security_users_address' => !empty($address) ? $address : NULL,
-                'security_users_postal_code' => !empty($postalCode) ? $postalCode : NULL,
-                'area_administrative_name_birthplace' => !empty($addressArea) ? $addressArea : NULL,
-                'area_administrative_name_address' => !empty($birthplaceArea) ? $birthplaceArea : NULL,
-                'contact_type_name' => !empty($contactType) ? $contactType : NULL,
-                'user_contact_type_value' => !empty($contactValue) ? $contactValue : NULL,
-                'nationality_name' => !empty($nationality) ? $nationality : NULL,
-                'identity_type_name' => !empty($identityType) ? $identityType : NULL,
-                'user_identities_number' => !empty($identityNumber) ? $identityNumber : NULL,
-                'security_user_username' => !empty($username) ? $username : NULL,
-                'institutions_id' => !empty($institution_id) ? $institution_id : NULL,
-                'institutions_code' => !empty($institutionCode) ? (str_replace("'","`",$institutionCode)) : NULL,
-				'institutions_name' => !empty($institutionName) ? (str_replace("'","`",$institutionName)) : NULL,
-                'academic_period_code' => !empty($academicCode) ? $academicCode : NULL,
-                'academic_period_name' => !empty($academicGrade) ? $academicGrade : NULL,
-                'education_grade_name' => !empty($educationGrade) ? $educationGrade : NULL,
-                'student_status_name' => !empty($studentStatus) ? $studentStatus : NULL,
-                'institution_students_start_date' => !empty($startDate) ? date("d-m-Y", strtotime($startDate)) : NULL,
-                'institution_students_end_date' => !empty($endDate) ? date("d-m-Y", strtotime($endDate)) : NULL,
-                'role_name' => ($role == 1) ? 'student' : NULL
-            ];
-            //POCOR-7078 start
-            $studentCustomFieldValues = TableRegistry::getTableLocator()->get('StudentCustomField.StudentCustomFieldValues');
-            $studentCustomFieldOptions = TableRegistry::getTableLocator()->get('StudentCustomField.StudentCustomFieldOptions');
-            $studentCustomFields = TableRegistry::getTableLocator()->get('StudentCustomField.StudentCustomFields');
-            $studentCustomData = $studentCustomFieldValues->find()
-                ->select([
-                    'id' => $studentCustomFieldValues->aliasField('id'),
-                    'custom_id' => 'studentCustomField.id',
-                    'student_id' => $studentCustomFieldValues->aliasField('student_id'),
-                    'student_custom_field_id' => $studentCustomFieldValues->aliasField('student_custom_field_id'),
-                    'text_value' => $studentCustomFieldValues->aliasField('text_value'),
-                    'number_value' => $studentCustomFieldValues->aliasField('number_value'),
-                    'decimal_value' => $studentCustomFieldValues->aliasField('decimal_value'),
-                    'textarea_value' => $studentCustomFieldValues->aliasField('textarea_value'),
-                    'date_value' => $studentCustomFieldValues->aliasField('date_value'),
-                    'time_value' => $studentCustomFieldValues->aliasField('time_value'),
-                    'option_value_text' => $studentCustomFieldOptions->aliasField('name'),
-                    'name' => 'studentCustomField.name',
-                    'field_type' => 'studentCustomField.field_type',
-                ])->leftJoin(
-                    ['studentCustomField' => 'student_custom_fields'],
-                    [
-                        'studentCustomField.id = ' . $studentCustomFieldValues->aliasField('student_custom_field_id')
-                    ])
-                ->leftJoin(
-                    [$studentCustomFieldOptions->getAlias() => $studentCustomFieldOptions->getTable()],
-                    [
-                        $studentCustomFieldOptions->aliasField('student_custom_field_id = ') . $studentCustomFieldValues->aliasField('student_custom_field_id'),
-                        $studentCustomFieldOptions->aliasField('id = ') . $studentCustomFieldValues->aliasField('number_value')
-                    ])
-                ->where([
-                    $studentCustomFieldValues->aliasField('student_id') => $user_id,
-                ])->enableHydration(false)->toArray();
-            $custom_field = array();
-            $count = 0;
-            if (!empty($studentCustomData)) {
-                foreach ($studentCustomData as $val) {
-                    $custom_field['custom_field'][$count]["id"] = (!empty($val['custom_id']) ? $val['custom_id'] : '');
-                    $custom_field['custom_field'][$count]["name"] = (!empty($val['name']) ? $val['name'] : '');
-                    $fieldTypes[$count] = (!empty($val['field_type']) ? $val['field_type'] : '');
-                    $fieldType = $fieldTypes[$count];
-                    if ($fieldType == 'TEXT') {
-                        $custom_field['custom_field'][$count]["text_value"] = (!empty($val['text_value']) ? $val['text_value'] : '');
-                    } else if ($fieldType == 'CHECKBOX') {
-                        $custom_field['custom_field'][$count]["checkbox_value"] = (!empty($val['option_value_text']) ? $val['option_value_text'] : '');
-                    } else if ($fieldType == 'NUMBER') {
-                        $custom_field['custom_field'][$count]["number_value"] = (!empty($val['number_value']) ? $val['number_value'] : '');
-                    } else if ($fieldType == 'DECIMAL') {
-                        $custom_field['custom_field'][$count]["decimal_value"] = (!empty($val['decimal_value']) ? $val['decimal_value'] : '');
-                    } else if ($fieldType == 'TEXTAREA') {
-                        $custom_field['custom_field'][$count]["textarea_value"] = (!empty($val['textarea_value']) ? $val['textarea_value'] : '');
-                    } else if ($fieldType == 'DROPDOWN') {
-                        $custom_field['custom_field'][$count]["dropdown_value"] = (!empty($val['option_value_text']) ? $val['option_value_text'] : '');
-                    } else if ($fieldType == 'DATE') {
-                        $custom_field['custom_field'][$count]["date_value"] = date('Y-m-d', strtotime($val->date_value));
-                    } else if ($fieldType == 'TIME') {
-                        $custom_field['custom_field'][$count]["time_value"] = date('h:i A', strtotime($val->time_value));
-                    } else if ($fieldType == 'COORDINATES') {
-                        $custom_field['custom_field'][$count]["cordinate_value"] = (!empty($val['text_value']) ? $val['text_value'] : '');
-                    }
-                    $count++;
-                }
-            }
-            $body = array_merge($bodys, $custom_field);//POCOR-7078 end
-            $Webhooks = TableRegistry::get('Webhook.Webhooks');
-            if (!empty($entity->created_user_id)) {
-                $Webhooks->triggerShell('student_create', ['username' => ''], $body);
-            }
-        }
     }
 
-    public function onGetStudentId(Event $event, Entity $entity)
+    public function onGetStudentId(EventInterface $event, Entity $entity)
     {
         $value = '';
         if ($entity->has('user')) {
@@ -2024,16 +1884,16 @@ class StudentsTable extends ControllerActionTable
     }
 
 
-    public function onGetStudentStatusId(Event $event, Entity $entity)
+    public function onGetStudentStatusId(EventInterface $event, Entity $entity)
     {
-//        return 1;
+        //        return 1;
         $previous_institution_student_id = $entity->previous_institution_student_id;
         $student_status_id = $entity->student_status_id;
 
         return $this->getStudentStatus($student_status_id, $previous_institution_student_id);
     }
 
-    public function onGetEducationGradeId(Event $event, Entity $entity)
+    public function onGetEducationGradeId(EventInterface $event, Entity $entity)
     {
         $value = '';
         if ($entity->has('education_grade')) {
@@ -2042,7 +1902,7 @@ class StudentsTable extends ControllerActionTable
         return $value;
     }
 
-    public function onGetClass(Event $event, Entity $entity)
+    public function onGetClass(EventInterface $event, Entity $entity)
     {
         $value = '';
 
@@ -2053,7 +1913,7 @@ class StudentsTable extends ControllerActionTable
         return $value;
     }
 
-    public function onGetCustomStatusReasonElement(Event $event, $action, $entity, $attr, $options = [])
+    public function onGetCustomStatusReasonElement(EventInterface $event, $action, $entity, $attr, $options = [])
     {
         if ($this->action == 'view') {
             $studentStatusId = $entity->student_status_id;
@@ -2066,7 +1926,7 @@ class StudentsTable extends ControllerActionTable
 
             switch ($code) {
                 case 'TRANSFERRED':
-                    $StudentTransfersTable = TableRegistry::get('Institution.InstitutionStudentTransfers');
+                    $StudentTransfersTable = TableRegistry::getTableLocator()->get('Institution.InstitutionStudentTransfers');
                     $approvedStatuses = $StudentTransfersTable->getStudentTransferWorkflowStatuses('APPROVED');
 
                     $transferReason = $StudentTransfersTable->find()
@@ -2086,8 +1946,8 @@ class StudentsTable extends ControllerActionTable
                     break;
 
                 case 'WITHDRAWN':
-                    $WithdrawRequestsTable = TableRegistry::get('Institution.WithdrawRequests');
-                    $WorkflowModelsTable = TableRegistry::get('Workflow.WorkflowModels');
+                    $WithdrawRequestsTable = TableRegistry::getTableLocator()->get('Institution.WithdrawRequests');
+                    $WorkflowModelsTable = TableRegistry::getTableLocator()->get('Workflow.WorkflowModels');
                     $approvedStatus = $WorkflowModelsTable->getWorkflowStatusSteps('Institution.StudentWithdraw', 'APPROVED');
 
                     $withdrawReason = $WithdrawRequestsTable->find()
@@ -2115,7 +1975,7 @@ class StudentsTable extends ControllerActionTable
         }
     }
 
-    public function onGetComment(Event $event, Entity $entity)
+    public function onGetComment(EventInterface $event, Entity $entity)
     {
         if ($this->action == 'view') {
             return nl2br($entity->comment);
@@ -2123,7 +1983,7 @@ class StudentsTable extends ControllerActionTable
     }
 
     // Start PHPOE-1897
-    public function onUpdateActionButtons(Event $event, Entity $entity, array $buttons)
+    public function onUpdateActionButtons(EventInterface $event, Entity $entity, array $buttons)
     {
         $buttons = parent::onUpdateActionButtons($event, $entity, $buttons);
         $queryString = $this->getQueryString();
@@ -2134,12 +1994,13 @@ class StudentsTable extends ControllerActionTable
                 'student_id' => $entity->_matchingData['Users']->id,
                 'id' => $entity->_matchingData['Users']->id,
                 'institution_id' => $entity->institution->id,
-                'institution_student_id' => $entity->id]);
+                'institution_student_id' => $entity->id
+            ]);
             $buttons['view']['url'] = array_merge($url, [
                 'action' => 'StudentUser',
                 '0' => $userId,
                 '1' => $encodedQueryString
-                ]);
+            ]);
 
             // POCOR-3125 history button permission to hide and show the link
             if ($this->AccessControl->check(['StudentHistories', 'index'])) {
@@ -2151,9 +2012,9 @@ class StudentsTable extends ControllerActionTable
                     //'institutionId' => $institutionId,
                     //'controller' => 'StudentHistories',
                     //'action' => 'index',
-                    'controller' => 'Institutions',//POCOR-8333
-                    'action' => 'StudentHistories',//POCOR-8333
-                    '0' => 'index',//POCOR-8333
+                    'controller' => 'Institutions', //POCOR-8333
+                    'action' => 'StudentHistories', //POCOR-8333
+                    '0' => 'index', //POCOR-8333
                     '1' => $encodedQueryString
                 ];
 
@@ -2161,7 +2022,8 @@ class StudentsTable extends ControllerActionTable
                 $buttons['history']['label'] = $icon . __('History');
                 $buttons['history']['url'] = $this->ControllerAction->setQueryString($url, [
                     'security_user_id' => $entity->_matchingData['Users']->id,
-                    'user_type' => 'Student', 'institution_id' => $entity->institution->id//POCOR-8333
+                    'user_type' => 'Student',
+                    'institution_id' => $entity->institution->id //POCOR-8333
                 ]);
             }
             // end POCOR-3125 history button permission
@@ -2213,7 +2075,7 @@ class StudentsTable extends ControllerActionTable
     private function setupTabElements($entity)
     {
         $options['type'] = 'student';
-        $tabElements = TableRegistry::get('Institution.StudentUser')->getAcademicTabElements($options);
+        $tabElements = TableRegistry::getTableLocator()->get('Institution.StudentUser')->getAcademicTabElements($options);
         $tabElements = $this->controller->TabPermission->checkTabPermission($tabElements);
         $this->controller->set('tabElements', $tabElements);
         $this->controller->set('selectedAction', 'Programmes');
@@ -2221,10 +2083,11 @@ class StudentsTable extends ControllerActionTable
 
     public function checkEnrolledInInstitution($studentId, $institutionId)
     {
-        $statuses = TableRegistry::get('Student.StudentStatuses')->findCodeList();
+        $statuses = TableRegistry::getTableLocator()->get('Student.StudentStatuses')->findCodeList();
         $status = $this
             ->find()
-            ->where([$this->aliasField('student_id') => $studentId,
+            ->where([
+                $this->aliasField('student_id') => $studentId,
                 $this->aliasField('institution_id') => $institutionId,
                 $this->aliasField('student_status_id') => $statuses['CURRENT']
             ])
@@ -2250,18 +2113,20 @@ class StudentsTable extends ControllerActionTable
         //return false;
         //}
 
-        $StudentStatuses = TableRegistry::get('Student.StudentStatuses');
+        $StudentStatuses = TableRegistry::getTableLocator()->get('Student.StudentStatuses');
         $studentStatusList = array_flip($StudentStatuses->findCodeList());
 
         $checkIfCanTransfer = (in_array($studentStatusList[$student->student_status_id], ['CURRENT', 'PROMOTED', 'GRADUATED']));
 
         // check ruleStudentNotEnrolledInAnyInstitutionAndSameEducationSystem && ruleStudentNotCompletedGrade
-        $newSystemId = TableRegistry::get('Education.EducationGrades')->getEducationSystemId($gradeId);
+        $newSystemId = TableRegistry::getTableLocator()->get('Education.EducationGrades')->getEducationSystemId($gradeId);
         $validateEnrolledInAnyInstitutionResult = $this->validateEnrolledInAnyInstitution($studentId, $newSystemId, ['excludeInstitutions' => $institutionId]);
 
         if ($checkIfCanTransfer) {
-            if (!empty($validateEnrolledInAnyInstitutionResult) ||
-                $this->completedGrade($gradeId, $studentId)) {
+            if (
+                !empty($validateEnrolledInAnyInstitutionResult) ||
+                $this->completedGrade($gradeId, $studentId)
+            ) {
                 $checkIfCanTransfer = false;
             }
         }
@@ -2270,8 +2135,8 @@ class StudentsTable extends ControllerActionTable
         if ($checkIfCanTransfer && $studentStatusList[$student->student_status_id] == 'PROMOTED') {
             //'Promoted' status - this feature will be available if the student is at the last grade that the school offers
             // Education Grades
-            $InstitutionEducationGrades = TableRegistry::get('Institution.InstitutionGrades');
-            $EducationGrades = TableRegistry::get('Education.EducationGrades');
+            $InstitutionEducationGrades = TableRegistry::getTableLocator()->get('Institution.InstitutionGrades');
+            $EducationGrades = TableRegistry::getTableLocator()->get('Education.EducationGrades');
 
             $studentEducationGrade = $EducationGrades
                 ->find()
@@ -2291,7 +2156,7 @@ class StudentsTable extends ControllerActionTable
                 ])
                 ->toArray();
 
-            $EducationProgrammesNextProgrammesTable = TableRegistry::get('Education.EducationProgrammesNextProgrammes');
+            $EducationProgrammesNextProgrammesTable = TableRegistry::getTableLocator()->get('Education.EducationProgrammesNextProgrammes');
             $educationProgrammeId = $studentEducationGrade->education_programme_id;
             $nextEducationGradeList = $EducationProgrammesNextProgrammesTable->getNextGradeList($educationProgrammeId);
             $moreAdvancedEducationGrades = $currentProgrammeGrades + $nextEducationGradeList;
@@ -2307,7 +2172,9 @@ class StudentsTable extends ControllerActionTable
                     'valueField' => 'EducationGrades.name'
                 ])
                 ->select([
-                    'EducationGrades.id', 'EducationGrades.name', 'EducationGrades.order'
+                    'EducationGrades.id',
+                    'EducationGrades.name',
+                    'EducationGrades.order'
                 ])
                 ->contain(['EducationGrades'])
                 ->where(['EducationGrades.order > ' => $studentEducationGradeOrder])
@@ -2361,11 +2228,11 @@ class StudentsTable extends ControllerActionTable
                     COUNT(DISTINCT s.student_id) AS student_count
                     FROM security_users u
                     INNER JOIN  institution_students s ON s.student_id = u.id
-                    WHERE  s.institution_id = ".$institutionId." AND academic_period_id = ".$academicPeriod."
+                    WHERE  s.institution_id = " . $institutionId . " AND academic_period_id = " . $academicPeriod . "
                     GROUP BY  age ORDER BY age";
 
         $ageCounts = $connection->execute($sql)->fetchAll('assoc');
-        $dataSet = array_map(function($row) {
+        $dataSet = array_map(function ($row) {
             return [__('Age') . ' ' . $row['age'], $row['student_count']];
         }, $ageCounts);
 
@@ -2606,7 +2473,7 @@ class StudentsTable extends ControllerActionTable
                 'Users.id',
                 'Genders.name',
                 //'total' => $query->func()->count($this->aliasField('id')),
-                'total' => $query->func()->count('DISTINCT ' . $this->aliasField('student_id'))//POCOR-7952
+                'total' => $query->func()->count('DISTINCT ' . $this->aliasField('student_id')) //POCOR-7952
             ])
             ->contain([
                 'EducationGrades.EducationProgrammes.EducationCycles.EducationLevels',
@@ -2619,7 +2486,8 @@ class StudentsTable extends ControllerActionTable
                 'Genders.name'
             ])
             ->order(
-                ['EducationLevels.order',
+                [
+                    'EducationLevels.order',
                     'EducationCycles.order',
                     'EducationProgrammes.order',
                     'EducationGrades.order' => 'ASC'
@@ -2636,8 +2504,8 @@ class StudentsTable extends ControllerActionTable
         $dataSet['Total'] = ['name' => __('Total'), 'data' => []];
 
         foreach ($studentByGrades as $key => $studentByGrade) {
-            $gradeId = $studentByGrade->education_grade_id;//POCOR-7952
-            $gradeName = $studentByGrade->education_grade->name;//POCOR-7952
+            $gradeId = $studentByGrade->education_grade_id; //POCOR-7952
+            $gradeName = $studentByGrade->education_grade->name; //POCOR-7952
             $gradeGender = $studentByGrade->user->gender->name;
             $gradeTotal = $studentByGrade->total;
             $grades[$gradeId] = $gradeName;
@@ -2649,7 +2517,6 @@ class StudentsTable extends ControllerActionTable
             }
             $dataSet[$gradeGender]['data'][$gradeId] = $gradeTotal;
             $dataSet['Total']['data'][$gradeId] += $gradeTotal;
-
         }
         // $params['options']['subtitle'] = array('text' => 'For Year '. $currentYear);
         $params['options']['subtitle'] = array('text' => sprintf(__('For Year %s'), $currentYear));
@@ -2699,7 +2566,7 @@ class StudentsTable extends ControllerActionTable
             ->innerJoin(
                 ['InstitutionClasses' => 'institution_classes'],
                 [
-                    'InstitutionClasses.id = '.$studentAttendanceMarkedRecords->aliasField('institution_class_id')
+                    'InstitutionClasses.id = ' . $studentAttendanceMarkedRecords->aliasField('institution_class_id')
                 ]
             )
             ->innerJoin(
@@ -2746,7 +2613,7 @@ class StudentsTable extends ControllerActionTable
                 $studentAttendanceMarkedRecords->aliasField('institution_id') => $conditions['institution_id'],
                 'educationGrades.id IS NOT NULL',
             ])
-            ->distinct(['InstitutionClassesStudents.student_id'])//POCOR-7019
+            ->distinct(['InstitutionClassesStudents.student_id']) //POCOR-7019
             ->order([
                 'education_levels.order' => 'ASC',
                 'education_cycles.order' => 'ASC',
@@ -2759,7 +2626,7 @@ class StudentsTable extends ControllerActionTable
 
             $InstitutionStudentAbsenceDetails = TableRegistry::getTableLocator()->get('Institution.InstitutionStudentAbsenceDetails');
             //POCOR-7050 start
-            $configVal = TableRegistry::get('Configuration.ConfigItems');
+            $configVal = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
             $configData = $configVal->find()->select(['val' => $configVal->aliasField('value')])->where([$configVal->aliasField('code') => 'calculate_daily_attendance'])->first();
             $configOption = $configData['val'];
             if ($configOption == 2) {
@@ -2781,39 +2648,39 @@ class StudentsTable extends ControllerActionTable
                 //     ->toArray();
                 //POCOR-8763[START]
                 $StudentAttendancesData = $InstitutionStudentAbsenceDetails->find()
-                ->select([
-                    'student_id' => $InstitutionStudentAbsenceDetails->aliasField('student_id'),
-                    'period' => $InstitutionStudentAbsenceDetails->aliasField('period'),
-                    'class_id' => $InstitutionStudentAbsenceDetails->aliasField('institution_class_id'),
-                    'present' => new \Cake\Database\Expression\QueryExpression(
-                        'IF(absence_type_id IS NULL OR absence_type_id = 3, 1, 0)'
-                    ),
-                    'absent' => new \Cake\Database\Expression\QueryExpression(
-                        'IF(absence_type_id IN (1, 2), 1, 0)'
-                    ),
-                    'late' => new \Cake\Database\Expression\QueryExpression(
-                        'IF(absence_type_id = 3, 1, 0)'
-                    ),
-                ])
-                ->join([
-                    'attendance_config' => [
-                        'table' => new \Cake\Database\Expression\QueryExpression(
-                            "(SELECT value FROM config_items WHERE code = 'calculate_daily_attendance')"
+                    ->select([
+                        'student_id' => $InstitutionStudentAbsenceDetails->aliasField('student_id'),
+                        'period' => $InstitutionStudentAbsenceDetails->aliasField('period'),
+                        'class_id' => $InstitutionStudentAbsenceDetails->aliasField('institution_class_id'),
+                        'present' => new \Cake\Database\Expression\QueryExpression(
+                            'IF(absence_type_id IS NULL OR absence_type_id = 3, 1, 0)'
                         ),
-                        'type' => 'INNER',
-                        'conditions' => []
-                    ],
-                ])
-                ->where([
-                    $InstitutionStudentAbsenceDetails->aliasField('date') => date('Y-m-d'),
-                    $InstitutionStudentAbsenceDetails->aliasField('student_id') => $record->student_id,
-                    $InstitutionStudentAbsenceDetails->aliasField('period IN') => $periodId,
-                ])
-                ->group([
-                    $InstitutionStudentAbsenceDetails->aliasField('student_id'),
-                    $InstitutionStudentAbsenceDetails->aliasField('absence_type_id')
-                ])
-                ->toArray();
+                        'absent' => new \Cake\Database\Expression\QueryExpression(
+                            'IF(absence_type_id IN (1, 2), 1, 0)'
+                        ),
+                        'late' => new \Cake\Database\Expression\QueryExpression(
+                            'IF(absence_type_id = 3, 1, 0)'
+                        ),
+                    ])
+                    ->join([
+                        'attendance_config' => [
+                            'table' => new \Cake\Database\Expression\QueryExpression(
+                                "(SELECT value FROM config_items WHERE code = 'calculate_daily_attendance')"
+                            ),
+                            'type' => 'INNER',
+                            'conditions' => []
+                        ],
+                    ])
+                    ->where([
+                        $InstitutionStudentAbsenceDetails->aliasField('date') => date('Y-m-d'),
+                        $InstitutionStudentAbsenceDetails->aliasField('student_id') => $record->student_id,
+                        $InstitutionStudentAbsenceDetails->aliasField('period IN') => $periodId,
+                    ])
+                    ->group([
+                        $InstitutionStudentAbsenceDetails->aliasField('student_id'),
+                        $InstitutionStudentAbsenceDetails->aliasField('absence_type_id')
+                    ])
+                    ->toArray();
                 //POCOR-8763[END]
 
             } else {
@@ -2834,36 +2701,36 @@ class StudentsTable extends ControllerActionTable
 
                 //POCOR-8763[START]
                 $StudentAttendancesData = $InstitutionStudentAbsenceDetails->find()
-                ->select([
-                    'student_id' => $InstitutionStudentAbsenceDetails->aliasField('student_id'),
-                    'class_id' => $InstitutionStudentAbsenceDetails->aliasField('institution_class_id'),
-                    'present' => new \Cake\Database\Expression\QueryExpression(
-                        'IF(absence_type_id IS NULL OR absence_type_id = 3, 1, 0)'
-                    ),
-                    'absent' => new \Cake\Database\Expression\QueryExpression(
-                        'IF(absence_type_id IN (1, 2), 1, 0)'
-                    ),
-                    'late' => new \Cake\Database\Expression\QueryExpression(
-                        'IF(absence_type_id = 3, 1, 0)'
-                    ),
-                ])
-                ->join([
-                    'attendance_config' => [
-                        'table' => new \Cake\Database\Expression\QueryExpression(
-                            "(SELECT value FROM config_items WHERE code = 'calculate_daily_attendance')"
+                    ->select([
+                        'student_id' => $InstitutionStudentAbsenceDetails->aliasField('student_id'),
+                        'class_id' => $InstitutionStudentAbsenceDetails->aliasField('institution_class_id'),
+                        'present' => new \Cake\Database\Expression\QueryExpression(
+                            'IF(absence_type_id IS NULL OR absence_type_id = 3, 1, 0)'
                         ),
-                        'type' => 'INNER',
-                        'conditions' => []
-                    ],
-                ])
-                ->where([
-                    $InstitutionStudentAbsenceDetails->aliasField('date') => date('Y-m-d'),
-                    $InstitutionStudentAbsenceDetails->aliasField('student_id') => $record->student_id,
-                ])
-                ->group([
-                    $InstitutionStudentAbsenceDetails->aliasField('student_id')
-                ])
-                ->toArray();
+                        'absent' => new \Cake\Database\Expression\QueryExpression(
+                            'IF(absence_type_id IN (1, 2), 1, 0)'
+                        ),
+                        'late' => new \Cake\Database\Expression\QueryExpression(
+                            'IF(absence_type_id = 3, 1, 0)'
+                        ),
+                    ])
+                    ->join([
+                        'attendance_config' => [
+                            'table' => new \Cake\Database\Expression\QueryExpression(
+                                "(SELECT value FROM config_items WHERE code = 'calculate_daily_attendance')"
+                            ),
+                            'type' => 'INNER',
+                            'conditions' => []
+                        ],
+                    ])
+                    ->where([
+                        $InstitutionStudentAbsenceDetails->aliasField('date') => date('Y-m-d'),
+                        $InstitutionStudentAbsenceDetails->aliasField('student_id') => $record->student_id,
+                    ])
+                    ->group([
+                        $InstitutionStudentAbsenceDetails->aliasField('student_id')
+                    ])
+                    ->toArray();
                 //POCOR-8763[END]
 
 
@@ -2871,7 +2738,6 @@ class StudentsTable extends ControllerActionTable
             //POCOR-7050 end
 
             $StudentAttendances[$record->education_grade_id][] = array('attendance' => $StudentAttendancesData, 'education_grade_id' => $record->education_grade_id, 'education_grade' => $record->education_grade, 'institution_class_id' => $record->institution_class_id, 'student_id' => $record->student_id);
-
         }
 
         $attendanceData = [];
@@ -2942,7 +2808,7 @@ class StudentsTable extends ControllerActionTable
 
     public function completedGrade($educationGradeId, $studentId, $academic_period_id = null)
     {
-        $StudentStatuses = TableRegistry::get('Student.StudentStatuses');
+        $StudentStatuses = TableRegistry::getTableLocator()->get('Student.StudentStatuses');
 
         $statuses = $StudentStatuses->findCodeList();
         $completedGradeCount = $this->find()
@@ -2958,9 +2824,9 @@ class StudentsTable extends ControllerActionTable
 
     public function completedGradeNew($educationGradeId, $studentId, $academic_period_id = null, $education_grade_code = null)
     {
-        $StudentStatuses = TableRegistry::get('Student.StudentStatuses');
+        $StudentStatuses = TableRegistry::getTableLocator()->get('Student.StudentStatuses');
         $statuses = $StudentStatuses->findCodeList();
-        $EducationGrades = TableRegistry::get('Education.EducationGrades');
+        $EducationGrades = TableRegistry::getTableLocator()->get('Education.EducationGrades');
         $StudentEducationGradesData = $this->find('all')
             ->select([
                 'education_grade' => 'EducationGrades.code'
@@ -2985,10 +2851,10 @@ class StudentsTable extends ControllerActionTable
         }
         return !($flag == 0);
 
-        // $StudentStatuses = TableRegistry::get('Student.StudentStatuses');
+        // $StudentStatuses = TableRegistry::getTableLocator()->get('Student.StudentStatuses');
         // $statuses = $StudentStatuses->findCodeList();
         // //Check Education grade order for request educationGradeId
-        // $EducationGrades = TableRegistry::get('Education.EducationGrades');
+        // $EducationGrades = TableRegistry::getTableLocator()->get('Education.EducationGrades');
         // $EducationGradesData = $EducationGrades->find()
         //     ->where([
         //         $EducationGrades->aliasField('id') => $educationGradeId
@@ -3023,7 +2889,7 @@ class StudentsTable extends ControllerActionTable
         // return !($flag == 0);
     }
 
-    public function institutionStudentRiskCalculateRiskValue(Event $event, ArrayObject $params)
+    public function institutionStudentRiskCalculateRiskValue(EventInterface $event, ArrayObject $params)
     {
         $institutionId = $params['institution_id'];
         $studentId = $params['student_id'];
@@ -3109,7 +2975,7 @@ class StudentsTable extends ControllerActionTable
                     ->first();
 
                 if (!empty($results)) {
-                    $Guardians = TableRegistry::get('Student.Guardians');
+                    $Guardians = TableRegistry::getTableLocator()->get('Student.Guardians');
 
                     $guardiansData = $Guardians->find()
                         ->where(['student_id' => $results->student_id])
@@ -3166,7 +3032,7 @@ class StudentsTable extends ControllerActionTable
                 break;
 
             case 'Genders':
-                $Genders = TableRegistry::get('User.Genders');
+                $Genders = TableRegistry::getTableLocator()->get('User.Genders');
 
                 $results = $this->find()
                     ->contain(['Users', 'EducationGrades'])
@@ -3183,7 +3049,7 @@ class StudentsTable extends ControllerActionTable
                 break;
 
             case 'Guardians':
-                $Guardians = TableRegistry::get('Student.Guardians');
+                $Guardians = TableRegistry::getTableLocator()->get('Student.Guardians');
 
                 $results = $Guardians->find()
                     ->contain(['Users', 'GuardianRelations'])
@@ -3235,17 +3101,17 @@ class StudentsTable extends ControllerActionTable
     private function triggerAutomatedStudentWithdrawalShell()
     {
 
-        $ConfigItems = TableRegistry::get('Configuration.ConfigItems');
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $daysAbsent = $ConfigItems->value("automated_student_days_absent");
         $dateTimeFormat = $ConfigItems->value("date_time_format");
         $withdrawalEnable = $ConfigItems->value("automated_student_withdrawal");
-        $AcademicPeriod = TableRegistry::get('AcademicPeriod.AcademicPeriods');
+        $AcademicPeriod = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
         $currentDate = date('d-m-Y');
         $currentYearId = $AcademicPeriod->getCurrent();
 
         if (strtotime($dateTimeFormat) < strtotime($currentDate) && $withdrawalEnable == 1) {
 
-            $InstitutionStudentAbsenceDays = TableRegistry::get('Institution.InstitutionStudentAbsenceDays');
+            $InstitutionStudentAbsenceDays = TableRegistry::getTableLocator()->get('Institution.InstitutionStudentAbsenceDays');
             $data = $InstitutionStudentAbsenceDays
                 ->find()
                 ->where([
@@ -3253,7 +3119,7 @@ class StudentsTable extends ControllerActionTable
                     $InstitutionStudentAbsenceDays->aliasField('absence_type_id') => 2
                 ])->all();
             if (!$data->isEmpty()) {
-                $InstitutionStudents = TableRegistry::get('Institution.InstitutionStudents');
+                $InstitutionStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionStudents');
                 foreach ($data as $key => $value) {
                     $conditions = [
                         $InstitutionStudents->aliasField('academic_period_id = ') => $currentYearId,
@@ -3273,7 +3139,7 @@ class StudentsTable extends ControllerActionTable
 
 
                         //update institution_class_students table
-                        $InstitutionClassStudents = TableRegistry::get('Institution.InstitutionClassStudents');
+                        $InstitutionClassStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionClassStudents');
                         $conditionsClassStudents = [
                             $InstitutionClassStudents->aliasField('academic_period_id = ') => $currentYearId,
                             $InstitutionClassStudents->aliasField('student_id = ') => $value['student_id'],
@@ -3289,10 +3155,9 @@ class StudentsTable extends ControllerActionTable
                             $ClassStudentsUpdate = $ClassStudentsStatusUpdate->first();
                             $InstitutionClassStudents
                                 ->updateAll(['student_status_id' => 4], ['id' => $ClassStudentsUpdate->id]);
-
                         }
 
-                        $StudentWithdraw = TableRegistry::get('Institution.StudentWithdraw');
+                        $StudentWithdraw = TableRegistry::getTableLocator()->get('Institution.StudentWithdraw');
                         $conditions = [
                             $StudentWithdraw->aliasField('academic_period_id = ') => $currentYearId,
                             $StudentWithdraw->aliasField('student_id = ') => $value['student_id'],
@@ -3327,11 +3192,9 @@ class StudentsTable extends ControllerActionTable
                                 ->values($newStudentWithdraw)
                                 ->execute();
                         }
-
                     }
                 }
             }
-
         }
     }
 
@@ -3506,7 +3369,8 @@ class StudentsTable extends ControllerActionTable
                 $classes->aliasField('id = ') . $class_students->aliasField('institution_class_id')
             ]);
         $query = $query->select([
-            'student_class' => $classes->aliasField('name')]);
+            'student_class' => $classes->aliasField('name')
+        ]);
 
         return $query;
     }
@@ -3577,6 +3441,48 @@ class StudentsTable extends ControllerActionTable
         return $query;
     }
 
+    // POCOR-8131 -- START
+
+    /**
+     * Get custom field options grouped by field ID
+     *
+     * @return array
+     */
+    private static $customFieldOptionsCache = [];
+
+    private static function getCustomFieldOptionsGrouped()
+    {
+        if (!empty(self::$customFieldOptionsCache)) {
+            return self::$customFieldOptionsCache;
+        }
+
+        try {
+            $Table = TableRegistry::getTableLocator()->get('StudentCustomField.StudentCustomFieldOptions');
+
+            $options = $Table->find()
+                ->select(['id', 'name', 'student_custom_field_id'])
+                ->where(['visible' => 1])
+                ->toArray();
+
+            $groupedOptions = [];
+            foreach ($options as $option) {
+                $fieldId = $option->student_custom_field_id;
+                if (!isset($groupedOptions[$fieldId])) {
+                    $groupedOptions[$fieldId] = [];
+                }
+                $groupedOptions[$fieldId][$option->id] = $option->name;
+            }
+
+            self::$customFieldOptionsCache = $groupedOptions;
+
+            return $groupedOptions;
+        } catch (\Exception $e) {
+            return [];
+        }
+    }
+
+    // POCOR-8131 -- END
+
     private function addStudentCustomFields(Query $query)
     {
         $institution_students = TableRegistry::getTableLocator()->get('Institution.InstitutionStudents');
@@ -3584,8 +3490,10 @@ class StudentsTable extends ControllerActionTable
             ->find('all')
             ->select('student_id')
             ->distinct('student_id')
-            ->where(['academic_period_id' => $this->academic_period_id,
-                'institution_id' => $this->institution_id])->toArray();
+            ->where([
+                'academic_period_id' => $this->academic_period_id,
+                'institution_id' => $this->institution_id
+            ])->toArray();
         $student_ids = array_column($the_students, 'student_id');
         if (empty($student_ids)) {
             return;
@@ -3593,7 +3501,8 @@ class StudentsTable extends ControllerActionTable
         $custom_field_values = TableRegistry::getTableLocator()->get('StudentCustomField.StudentCustomFieldValues');
         $custom_field_options = TableRegistry::getTableLocator()->get('StudentCustomField.StudentCustomFieldOptions');
         $custom_fields = TableRegistry::getTableLocator()->get('StudentCustomField.StudentCustomFields');
-        $custom_options = self::getRelatedOptions('StudentCustomField.StudentCustomFieldOptions');
+        //$custom_options = self::getRelatedOptions('StudentCustomField.StudentCustomFieldOptions');
+        $custom_options = self::getCustomFieldOptionsGrouped(); //POCOR-8131
         $customFieldData = $this->customFieldData;
         $custom_values = $custom_field_values->find('all')->select([
             'student_id' => $custom_field_values->aliasField('student_id'),
@@ -3605,37 +3514,41 @@ class StudentsTable extends ControllerActionTable
             'custom_textarea_value' => $custom_field_values->aliasField('textarea_value'),
             'custom_date_value' => $custom_field_values->aliasField('date_value'),
             'custom_time_value' => $custom_field_values->aliasField('time_value'),
-        ])->innerJoin([$institution_students->getAlias() => $institution_students->getTable()],
-            [$custom_field_values->aliasField('student_id = ') . $institution_students->aliasField('student_id'),
+        ])->innerJoin(
+            [$institution_students->getAlias() => $institution_students->getTable()],
+            [
+                $custom_field_values->aliasField('student_id = ') . $institution_students->aliasField('student_id'),
                 $institution_students->aliasField('academic_period_id = ') . $this->academic_period_id,
-                    $institution_students->aliasField('institution_id = ') . $this->institution_id])
+                $institution_students->aliasField('institution_id = ') . $this->institution_id
+            ]
+        )
             ->toArray();
-//        $this->log('$customFieldData', 'debug');
-//        $this->log($customFieldData, 'debug');
+        //        $this->log('$customFieldData', 'debug');
+        //        $this->log($customFieldData, 'debug');
 
         $query->formatResults(function (\Cake\Collection\CollectionInterface $results)
         use ($custom_options, $custom_values, $customFieldData) {
             return $results->map(function ($row) use ($custom_options, $custom_values, $customFieldData) {
                 foreach ($custom_values as $custom_row) {
                     $custom_field = $customFieldData[intval($custom_row->custom_field_id)];
-//                    $this->log(($custom_row->custom_field_id), 'debug');
-//                    $this->log($custom_row->custom_field_id, 'debug');
-//                    $this->log($custom_field, 'debug');
-//                    $this->log($custom_row, 'debug');
+                    //                    $this->log(($custom_row->custom_field_id), 'debug');
+                    //                    $this->log($custom_row->custom_field_id, 'debug');
+                    //                    $this->log($custom_field, 'debug');
+                    //                    $this->log($custom_row, 'debug');
                     if ($row->student_id == $custom_row->student_id) {
                         $fieldType = $custom_field->custom_field_type;
                         if ($fieldType == 'TEXT') {
                             $row[$this->_dynamicFieldName . '_' . $custom_row->custom_field_id] = $custom_row->custom_text_value;
                         }
-                        if ($fieldType == 'CHECKBOX') {
-                            $id = $custom_row->custom_number_value;
-                            $custom_option = $custom_options[$id];
-                            if (empty($row[$this->_dynamicFieldName . '_' . $custom_row->custom_field_id])) {
-                                $row[$this->_dynamicFieldName . '_' . $custom_row->custom_field_id] = $custom_option;
-                            } else {
-                                $row[$this->_dynamicFieldName . '_' . $custom_row->custom_field_id] .= ', ' . $custom_option;
-                            }
-                        }
+                        // if ($fieldType == 'CHECKBOX') {
+                        //     $id = $custom_row->custom_number_value;
+                        //     $custom_option = $custom_options[$id];
+                        //     if (empty($row[$this->_dynamicFieldName . '_' . $custom_row->custom_field_id])) {
+                        //         $row[$this->_dynamicFieldName . '_' . $custom_row->custom_field_id] = $custom_option;
+                        //     } else {
+                        //         $row[$this->_dynamicFieldName . '_' . $custom_row->custom_field_id] .= ', ' . $custom_option;
+                        //     }
+                        // }
                         if ($fieldType == 'NUMBER') {
                             $row[$this->_dynamicFieldName . '_' . $custom_row->custom_field_id] = $custom_row->custom_number_value;
                         }
@@ -3645,11 +3558,30 @@ class StudentsTable extends ControllerActionTable
                         if ($fieldType == 'TEXTAREA') {
                             $row[$this->_dynamicFieldName . '_' . $custom_row->custom_field_id] = $custom_row->custom_textarea_value;
                         }
+                        // if ($fieldType == 'DROPDOWN') {
+                        //     $id = $custom_row->custom_number_value;
+                        //     $custom_option = $custom_options[$id];
+                        //     $row[$this->_dynamicFieldName . '_' . $custom_row->custom_field_id] = $custom_option;
+                        // }
+
+                        //POCOR-8131 -- END
                         if ($fieldType == 'DROPDOWN') {
                             $id = $custom_row->custom_number_value;
-                            $custom_option = $custom_options[$id];
+                            $custom_option = $custom_options[$custom_row->custom_field_id][$id] ?? null;
                             $row[$this->_dynamicFieldName . '_' . $custom_row->custom_field_id] = $custom_option;
                         }
+
+                        if ($fieldType == 'CHECKBOX') {
+                            $id = $custom_row->custom_number_value;
+                            $custom_option = $custom_options[$custom_row->custom_field_id][$id] ?? null;
+                            if (empty($row[$this->_dynamicFieldName . '_' . $custom_row->custom_field_id])) {
+                                $row[$this->_dynamicFieldName . '_' . $custom_row->custom_field_id] = $custom_option;
+                            } else {
+                                $row[$this->_dynamicFieldName . '_' . $custom_row->custom_field_id] .= ', ' . $custom_option;
+                            }
+                        }
+                        //POCOR-8131 -- END
+
                         if ($fieldType == 'DATE') {
                             $row[$this->_dynamicFieldName . '_' . $custom_row->custom_field_id] = date('Y-m-d', strtotime($custom_row->custom_date_value));
                         }
@@ -3677,7 +3609,7 @@ class StudentsTable extends ControllerActionTable
     private function addUserBasicFields(Query $query)
     {
         $query = $query->select([
-            'student_name' => 'CONCAT_WS(" ", `Users`.`first_name`, `Users`.`middle_name`, `Users`.`third_name`, `Users`.`last_name`)',//POCOR-8582
+            'student_name' => 'CONCAT_WS(" ", `Users`.`first_name`, `Users`.`middle_name`, `Users`.`third_name`, `Users`.`last_name`)', //POCOR-8582
             'student_openemis_no' => 'Users.openemis_no',
             'student_username' => 'Users.username',
             'student_date_of_birth' => 'Users.date_of_birth',
@@ -3710,14 +3642,14 @@ class StudentsTable extends ControllerActionTable
     {
         $affected = 0;
         try {
-            $tableToClean = TableRegistry::get($table_name);
+            $tableToClean = TableRegistry::getTableLocator()->get($table_name);
             $affected = $tableToClean->deleteAll([
                 $tableToClean->aliasField($field_name) => $student_id
             ]);
         } catch (\Exception $e) {
             Log::error( // POCOR-8683
                 print_r(['Failed to fetch remove from table' =>
-                ['message' => $e->getMessage(), 'trace' => $e->getTraceAsString()]], true)
+                    ['message' => $e->getMessage(), 'trace' => $e->getTraceAsString()]], true)
             );
         }
         return $affected;
@@ -3736,7 +3668,7 @@ class StudentsTable extends ControllerActionTable
     {
         $affected = 0;
         try {
-            $tableToClean = TableRegistry::get($table_name);
+            $tableToClean = TableRegistry::getTableLocator()->get($table_name);
             $affected = $tableToClean->deleteAll([
                 $tableToClean->aliasField('student_id') => $student_id,
                 $tableToClean->aliasField('id != ') => $institution_student_id
@@ -3760,12 +3692,13 @@ class StudentsTable extends ControllerActionTable
             self::PENDING_TRANSFERIN => __('Pending Transfer In'),
             self::PENDING_TRANSFEROUT => __('Pending Transfer Out'),
             self::PENDING_ADMISSION => __('Pending Admission'),
-            self::PENDING_ENROLMENT => __('Pending Enrolment'),//POCOR-8434
+            self::PENDING_ENROLMENT => __('Pending Enrolment'), //POCOR-8434
             self::PENDING_WITHDRAW => __('Pending Withdraw'),
             self::IN_QUEUE => __('In Queue'),
         ];
 
         $statusOptions = $statusOptions + $pendingStatus;
+        $statusOptions = [-11 => __('All Status')] + $statusOptions; //POCOR-8105
         $this->student_status_names_array = $statusOptions;
     }
 
@@ -3774,10 +3707,26 @@ class StudentsTable extends ControllerActionTable
      */
     private function setStatusOptions()
     {
+
         $statusOptions = $this->student_status_names_array;
-        $selectedStatus = $this->queryString('status_id', $statusOptions);
+        //POCOR-9369 start
+        // Find the key in $student_status_names_array where the value (status name) is 'Enrolled'
+        $defaultStatusKey = null;
+        foreach ($statusOptions as $key => $value) {
+            if (strcasecmp($value, 'Enrolled') === 0) {
+                $defaultStatusKey = $key;
+                break;
+            }
+        }
+        //POCOR-9369 end
+        //POCOR-9395 start
+        $selectedStatus = $this->request->getQueryParams()['status_id'];
+        if (empty($selectedStatus)) {
+            $selectedStatus = $defaultStatusKey;
+        }
+        //POCOR-9395 end
         $this->advancedSelectOptions($statusOptions, $selectedStatus);
-        return array($statusOptions, $selectedStatus);
+        return array($statusOptions, $selectedStatus, $defaultStatusKey); //POCOR-9369 start
     }
 
     private function setPreviousStudents()
@@ -3791,15 +3740,21 @@ class StudentsTable extends ControllerActionTable
         $InstitutionStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionStudents');
         $this->previousStudents = $InstitutionStudents
             ->find('list', ['keyField' => 'id', 'valueField' => 'student_status_id'])
-            ->innerJoin([$this->getAlias() => $this->getTable()],
-                [$InstitutionStudents->aliasField('id = ')
+            ->innerJoin(
+                [$this->getAlias() => $this->getTable()],
+                [
+                    $InstitutionStudents->aliasField('id = ')
                     . $this->aliasField('previous_institution_student_id')
-                ])
+                ]
+            )
             ->where([
                 $InstitutionStudents->aliasField('academic_period_id <') => $current_year_id,
                 $InstitutionStudents->aliasField('student_status_id') => $repeatedStatusID,
-                $this->aliasField('student_status_id NOT IN') => [$withdrawnStatusID,
-                    $transferredStatusID, $promotedStatusID],
+                $this->aliasField('student_status_id NOT IN') => [
+                    $withdrawnStatusID,
+                    $transferredStatusID,
+                    $promotedStatusID
+                ],
             ])
             ->toArray();
     }
@@ -3814,7 +3769,7 @@ class StudentsTable extends ControllerActionTable
     {
         $studentStatusId = $this->request->getQuery('status_id');
         if (!$studentStatusId) {
-            $studentStatusId = TableRegistry::get('Student.StudentStatuses')->getIdByCode('CURRENT');
+            $studentStatusId = TableRegistry::getTableLocator()->get('Student.StudentStatuses')->getIdByCode('CURRENT');
         }
         $this->student_status_id = $studentStatusId;
     }
@@ -3863,17 +3818,16 @@ class StudentsTable extends ControllerActionTable
         if (isset($previous_institution_student_id)) {
             if (array_key_exists($previous_institution_student_id, $previousStudents)) {
                 $value = __("Enrolled (Repeater)");
-            }
-            else { //POCOR-8643 -- To resolve Enrolled(Repeater) issue
+            } else { //POCOR-8643 -- To resolve Enrolled(Repeater) issue
                 $result = $this->getOldRecords($previous_institution_student_id);
                 $oldStatus = $result;
-                if(isset($previous_institution_student_id) && $previous_institution_student_id !== null) {
+                if (isset($previous_institution_student_id) && $previous_institution_student_id !== null) {
                     $studentID = $this->find('all', [
                         'conditions' => ['previous_institution_student_id' => $previous_institution_student_id],
                         'fields' => ['student_id']
                     ])->first();
                     $studentId = $studentID->student_id;
-                    if(isset($studentId)) {
+                    if (isset($studentId)) {
                         $found = false;
                         foreach ($oldStatus as $status) {
                             if ($status['student_id'] == $studentId) {
@@ -3891,7 +3845,7 @@ class StudentsTable extends ControllerActionTable
         return $value;
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize=true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize = true)
     {
         if ($field == 'student_id') {
             return __('Student');

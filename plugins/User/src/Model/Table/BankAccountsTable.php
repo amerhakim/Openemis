@@ -6,7 +6,7 @@ use App\Model\Table\AppTable;
 use Cake\Validation\Validator;
 use Cake\ORM\TableRegistry;
 use Cake\ORM\Entity;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use App\Model\Traits\OptionsTrait;
 use Cake\Http\ServerRequest;
 
@@ -30,9 +30,10 @@ class BankAccountsTable extends ControllerActionTable
         ]);
     }
 
-    public function beforeAction(Event $event, ArrayObject $extra)
+    public function beforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->fields['active']['type'] = 'select';
+        $this->field('security_user_id', ['type' => 'hidden']);
         $this->fields['active']['options'] = $this->getSelectOptions('general.yesno');
 
         // Start POCOR-5188
@@ -116,7 +117,7 @@ class BankAccountsTable extends ControllerActionTable
         // End POCOR-5188
     }
 
-    public function indexBeforeAction(Event $event, ArrayObject $extra)
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('bank_name', ['type' => 'select']);
         $this->field('bank_branch_id', ['type' => 'select']);
@@ -124,7 +125,20 @@ class BankAccountsTable extends ControllerActionTable
         $this->setFieldOrder(['bank_name', 'bank_branch_id', 'account_name', 'account_number', 'active']);
     }
 
-    public function addEditAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    //POCOR-9300[START]
+    public function beforeSave(EventInterface $event, Entity $entity, ArrayObject $options)
+    {
+        $paramsQuery = base64_decode($this->request->getParam('pass')[1]);
+        $jsonEndPosition = strpos($paramsQuery, '}') + 1;
+        $jsonData = substr($paramsQuery, 0, $jsonEndPosition);
+        $paramsQuery = json_decode($jsonData, true);
+        $userId = $paramsQuery['staff_id'] ?? $paramsQuery['student_id'] ?? null; //POCOR-9584: support both Staff and Student contexts
+        $this->request = $this->request->withData('BankAccounts.security_user_id', $userId);
+        $entity->security_user_id = $userId;
+    }
+    //POCOR-9300[END]
+
+    public function addEditAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         $this->field('bank_name', ['type' => 'select']);
         $this->field('bank_branch_id', ['type' => 'select']);
@@ -132,20 +146,21 @@ class BankAccountsTable extends ControllerActionTable
         $this->setFieldOrder(['bank_name', 'bank_branch_id', 'account_name', 'account_number', 'active']);
     }
 
-    public function addOnInitialize(Event $event, Entity $entity, ArrayObject $extra)
+    public function addOnInitialize(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
-        //to clear the bank option when toolbar button (back or list) clicked
-        $this->request->getQuery['bank_option'] = '';
+        //POCOR-9584: $request is immutable in CakePHP5; bank_option will simply be absent on fresh add load
+        // original CakePHP3 code: $this->request->getQuery['bank_option'] = '';
     }
 
-    public function editOnInitialize(Event $event, Entity $entity, ArrayObject $extra)
+    public function editOnInitialize(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         $bankId = $this->BankBranches->get($entity->bank_branch_id)->bank_id;
-        $this->request->getQuery['bank_option'] = $bankId;
+        //POCOR-9584: $request is immutable in CakePHP5; bank_option pre-population handled via query param on redirect
+        // original CakePHP3 code: $this->request->getQuery['bank_option'] = $bankId;
     }
 
 
-    public function viewBeforeAction(Event $event, ArrayObject $extra)
+    public function viewBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('bank_name');
         $this->setFieldOrder(['account_name', 'account_number', 'active', 'bank_name', 'bank_branch_id']);
@@ -158,7 +173,7 @@ class BankAccountsTable extends ControllerActionTable
         return $validator->requirePresence('bank_name');
     }
 
-    public function onGetActive(Event $event, Entity $entity)
+    public function onGetActive(EventInterface $event, Entity $entity)
     {
         $icons = [
             0 => '<i class="fa kd-cross red"></i>',
@@ -211,16 +226,16 @@ class BankAccountsTable extends ControllerActionTable
         }
     }
 
-    public function afterAction(Event $event, ArrayObject $extra)
+    public function afterAction(EventInterface $event, ArrayObject $extra)
     {
         $this->setupTabElements();
     }
 
-    public function onUpdateFieldBankName(Event $event, array $attr, $action, ServerRequest $request){
+    public function onUpdateFieldBankName(EventInterface $event, array $attr, $action, ServerRequest $request){
         if ($action == 'add' || $action == 'edit') {
-            $bankId = $request->getQuery['bank_option'];
+            $bankId = $request->getQuery('bank_option'); //POCOR-9584: was $request->getQuery['bank_option'] (CakePHP3 syntax)
 
-            $bankOptions = TableRegistry::get('FieldOption.Banks')
+            $bankOptions = TableRegistry::getTableLocator()->get('FieldOption.Banks')
             ->find('list')
             ->find('order')
             ->toArray();
@@ -236,11 +251,12 @@ class BankAccountsTable extends ControllerActionTable
         return $attr;
     }
 
-    public function onUpdateFieldBankBranchId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldBankBranchId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'add' || $action == 'edit') {
-            if (array_key_exists('bank_option', $request->getQuery)) {
-                $bankId = $request->getQuery['bank_option'];
+            //POCOR-9584: was array_key_exists('bank_option', $request->getQuery) + $request->getQuery['key'] (CakePHP3 syntax)
+            $bankId = $request->getQuery('bank_option');
+            if ($bankId !== null) {
                 $bankBranches = $this->BankBranches
                     ->find('list')
                     ->find('order')
@@ -254,21 +270,25 @@ class BankAccountsTable extends ControllerActionTable
         return $attr;
     }
 
-    public function addEditOnChangeBank(Event $event, Entity $entity, ArrayObject $data, ArrayObject $options)
+    public function addEditOnChangeBank(EventInterface $event, Entity $entity, ArrayObject $data, ArrayObject $options)
     {
         $request = $this->request;
-        unset($request->getQuery['bank_option']);
-
+        //POCOR-9584: CakePHP5 request is immutable; bank_option query param is set via the reloadOnChange URL, not via property mutation
+        // original CakePHP3 code used: unset($request->getQuery['bank_option']) and $request->getQuery['bank_option'] = ...
         if ($request->is(['post', 'put'])) {
             if (array_key_exists($this->getAlias(), $request->getData())) {
                 if (array_key_exists('bank_name', $request->getData()[$this->getAlias()])) {
-                    $request->getQuery['bank_option'] = $request->getData()[$this->getAlias()]['bank_name'];
+                    $bankOption = $request->getData()[$this->getAlias()]['bank_name'];
+                    $this->request = $request->withQueryParams(array_merge(
+                        $request->getQueryParams(),
+                        ['bank_option' => $bankOption]
+                    )); //POCOR-9584: replace mutable CakePHP3 pattern with immutable withQueryParams
                 }
             }
         }
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize=true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize=true)
     {
         if ($field == 'bank_name') {
             return __('Bank Name');

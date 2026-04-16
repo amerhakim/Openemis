@@ -4,8 +4,8 @@ namespace Report\Model\Table;
 use ArrayObject;
 use Cake\ORM\Entity;
 use Cake\ORM\Query;
-use Cake\Event\Event;
-use Cake\Network\Request;
+use Cake\Event\EventInterface;
+use Cake\Http\ServerRequest;
 use Cake\ORM\TableRegistry;
 use App\Model\Table\AppTable;
 
@@ -21,13 +21,13 @@ class IncomeTable extends AppTable  {
         $this->addBehavior('Report.InstitutionSecurity');
     }
 
-    public function beforeAction(Event $event) {
+    public function beforeAction(EventInterface $event) {
         $this->fields = [];
         $this->ControllerAction->field('feature');
         $this->ControllerAction->field('format');
     }
 
-    public function onExcelBeforeQuery(Event $event, ArrayObject $settings, Query $query) 
+    public function onExcelBeforeQuery(EventInterface $event, ArrayObject $settings, Query $query) 
     {
         $requestData = json_decode($settings['process']['params']);
         $academicPeriodId = $requestData->academic_period_id;
@@ -44,6 +44,14 @@ class IncomeTable extends AppTable  {
         }
         if ($areaId != -1) {
             $conditions['Institutions.area_id'] = $areaId;
+        }
+        $dateConditions = [];
+        if ($startDate) {
+            $dateConditions[$this->aliasField('date') . ' >='] = $startDate;
+        }
+
+        if ($endDate) {
+            $dateConditions[$this->aliasField('date') . ' <='] = $endDate;
         }
         $query
             ->select([
@@ -67,13 +75,11 @@ class IncomeTable extends AppTable  {
             ->innerJoin(['AcademicPeriods' => 'academic_periods'], [
                 'AcademicPeriods.id =' . $this->aliasField('academic_period_id')
             ])
-            ->where($conditions)
-
-            ->andWhere([$this->aliasField('date').' >= ' => $startDate, $this->aliasField('date').' <= ' => $endDate]);  
+            ->where($conditions)->andWhere($dateConditions);
                
     }
 
-    public function onExcelUpdateFields(Event $event, ArrayObject $settings, $fields)
+    public function onExcelUpdateFields(EventInterface $event, ArrayObject $settings, $fields)
     {
         $newFields = [];
 

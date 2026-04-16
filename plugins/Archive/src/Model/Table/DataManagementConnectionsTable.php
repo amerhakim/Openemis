@@ -6,7 +6,7 @@ use Cake\ORM\RulesChecker;
 use Cake\ORM\Table;
 use Cake\Validation\Validator;
 use ArrayObject;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Http\ServerRequest;
 use Cake\ORM\Entity;
 use Cake\ORM\TableRegistry;
@@ -20,6 +20,7 @@ use Cake\Core\Configure;
 use Cake\Utility\Security;
 use Cake\ORM\Locator\TableLocator;
 use Cake\Database\Schema\TableSchema;
+use Cake\Http\Exception\NotFoundException;
 
 /**
  * DeletedLogs Model
@@ -75,7 +76,7 @@ class DataManagementConnectionsTable extends ControllerActionTable
         $validator->requirePresence('db_name', 'create')->notEmpty('db_name');
         $validator->requirePresence('username', 'create')->notEmpty('username');
         $validator->allowEmpty('password', 'create');
-        
+
         $validator->integer('conn_status_id')->allowEmpty('conn_status_id', 'create');
         $validator->dateTime('status_checked')->allowEmpty('status_checked', 'create');
         //$validator->allowEmpty('modified_user_id');
@@ -86,7 +87,7 @@ class DataManagementConnectionsTable extends ControllerActionTable
         return $validator;
     }
 
-    public function viewAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function viewAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         // Remove back toolbarButton
         $toolbarButtonsArray = $extra['toolbarButtons']->getArrayCopy();
@@ -102,7 +103,7 @@ class DataManagementConnectionsTable extends ControllerActionTable
         return $events;
     }
 
-    public function onGetFormButtons(Event $event, ArrayObject $buttons)
+    public function onGetFormButtons(EventInterface $event, ArrayObject $buttons)
     {
         if ($this->action == 'edit') {
             $originalButtons = $buttons->getArrayCopy();
@@ -123,7 +124,7 @@ class DataManagementConnectionsTable extends ControllerActionTable
         }
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize = true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize = true)
     {
         switch ($field) {
             case 'db_type_id':
@@ -152,33 +153,33 @@ class DataManagementConnectionsTable extends ControllerActionTable
                 'timezone' => 'UTC',
                 'cacheMetadata' => true,
             ]);
-    
+
             try {
                 $connection = ConnectionManager::get($post_data['DataManagementConnections']['name']);
                 $connected = $connection->connect();
                 $this->Alert->success('Connection.testConnectionSuccess', ['reset' => true]);
                 // $this->Session->write('is_connection_stablished', "1");
-    
+
             }catch (Exception $connectionError) {
                 // $this->Session->write('is_connection_stablished', "0");
                 $this->Alert->error('Connection.testConnectionFail', ['reset' => true]);
             }
         }
 
-    }   
-    
-    public function viewBeforeAction(Event $event, ArrayObject $extra)
+    }
+
+    public function viewBeforeAction(EventInterface $event, ArrayObject $extra)
     {
-        $this->field('name');    
+        $this->field('name');
         $this->field('db_type_id');
         $this->field('host');
-        $this->field('host_port');    
+        $this->field('host_port');
         $this->field('db_name');
         $this->field('username');
-        $this->field('password', ['visible' => false]);    
+        $this->field('password', ['visible' => false]);
         $this->field('conn_status_id');
         $this->field('status_checked');
-        $this->field('modified_user_id');    
+        $this->field('modified_user_id');
         $this->field('modified');
         $this->field('created_user_id');
         $this->field('created');
@@ -186,18 +187,18 @@ class DataManagementConnectionsTable extends ControllerActionTable
         $this->setFieldOrder(['name','db_type_id','host','host_port','db_name','username','conn_status_id','status_checked','modified_user_id','modified','created_user_id','created']);
     }
 
-    public function editBeforeAction(Event $event, ArrayObject $extra)
+    public function editBeforeAction(EventInterface $event, ArrayObject $extra)
     {
-        $this->field('name');    
+        $this->field('name');
         $this->field('db_type_id');
         $this->field('host');
-        $this->field('host_port');    
+        $this->field('host_port');
         $this->field('db_name');
         $this->field('username');
-        $this->field('password', ['visible' => true, 'type' => 'password']);    
+        $this->field('password', ['visible' => true, 'type' => 'password']);
         $this->field('conn_status_id', ['visible' => false]);
         $this->field('status_checked', ['visible' => false]);
-        $this->field('modified_user_id', ['visible' => false]);    
+        $this->field('modified_user_id', ['visible' => false]);
         $this->field('modified', ['visible' => false]);
         $this->field('created_user_id', ['visible' => false]);
         $this->field('created', ['visible' => false]);
@@ -206,7 +207,7 @@ class DataManagementConnectionsTable extends ControllerActionTable
 
     }
 
-    public function addEditBeforeAction(Event $event, ArrayObject $extra)
+    public function addEditBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         //Setup fields
         list($databaseTypeOptions) = array_values($this->getSelectOptions());
@@ -226,15 +227,15 @@ class DataManagementConnectionsTable extends ControllerActionTable
 
         return compact('databaseTypeOptions', 'selectedDatabaseType');
     }
-    
-    public function onGetDbTypeId(Event $event, Entity $entity)
+
+    public function onGetDbTypeId(EventInterface $event, Entity $entity)
     {
         list($databaseTypeOptions) = array_values($this->getSelectOptions());
 
         return $databaseTypeOptions[$entity->db_type_id];
     }
 
-    public function onGetConnStatusId(Event $event, Entity $entity)
+    public function onGetConnStatusId(EventInterface $event, Entity $entity)
     {
         if($entity->conn_status_id == "1"){
             return $entity->conn_status_id = '<b style="color:green;">Online</b>';
@@ -243,7 +244,7 @@ class DataManagementConnectionsTable extends ControllerActionTable
         }
     }
 
-    public function onGetModifiedUserId(Event $event, Entity $entity)
+    public function onGetModifiedUserId(EventInterface $event, Entity $entity)
     {
         $Users = TableRegistry::getTableLocator()->get('User.Users');
         $result = $Users
@@ -255,7 +256,7 @@ class DataManagementConnectionsTable extends ControllerActionTable
         return $entity->modified_user_id = $result->first_name.' '.$result->last_name;
     }
 
-    public function onGetCreatedUserId(Event $event, Entity $entity)
+    public function onGetCreatedUserId(EventInterface $event, Entity $entity)
     {
         $Users = TableRegistry::getTableLocator()->get('User.Users');
         $result = $Users
@@ -267,7 +268,7 @@ class DataManagementConnectionsTable extends ControllerActionTable
         return $entity->created_user_id = $result->first_name.' '.$result->last_name;
     }
 
-    public function beforeSave(Event $event, Entity $entity, ArrayObject $data){
+    public function beforeSave(EventInterface $event, Entity $entity, ArrayObject $data){
 
         $post_data= $this->request->data;
         if(isset($post_data)){
@@ -283,7 +284,7 @@ class DataManagementConnectionsTable extends ControllerActionTable
                 'timezone' => 'UTC',
                 'cacheMetadata' => true,
             ]);
-    
+
             try {
                 $connection = ConnectionManager::get($post_data['DataManagementConnections']['name']);
                 $connected = $connection->connect();
@@ -293,13 +294,13 @@ class DataManagementConnectionsTable extends ControllerActionTable
                 $this->updateAll(
                     ['conn_status_id' => 1],    //field
                     [
-                     'host' => $post_data['DataManagementConnections']['host'], 
+                     'host' => $post_data['DataManagementConnections']['host'],
                      'db_name'=> $post_data['DataManagementConnections']['db_name'],
                      'username' => $post_data['DataManagementConnections']['username']
                      ] //condition
                 );
                 //END: POCOR-6770
-    
+
             }catch (Exception $connectionError) {
                 $this->Session->write('is_connection_stablished', "0");
                 $this->Alert->error('Connection.testConnectionFail', ['reset' => true]);
@@ -307,13 +308,13 @@ class DataManagementConnectionsTable extends ControllerActionTable
                 $this->updateAll(
                     ['conn_status_id' => 0],    //field
                     [
-                     'host' => $post_data['DataManagementConnections']['host'], 
+                     'host' => $post_data['DataManagementConnections']['host'],
                      'db_name'=> $post_data['DataManagementConnections']['db_name'],
                      'username' => $post_data['DataManagementConnections']['username']
                      ] //condition
                 );
                 //END: POCOR-6770
-                
+
             }
         }
         $is_connection_stablished = $this->Session->read('is_connection_stablished');
@@ -327,11 +328,11 @@ class DataManagementConnectionsTable extends ControllerActionTable
         // $password  = ((new DefaultPasswordHasher)->hash($entity->password));
         // $password = $this->PasswordHash->encrypt($entity->password, Security::salt());
         $password = $this->encrypt($entity->password, Security::salt());
-        
+
         $entity->password = $password;
         $entity->modified_user_id = $this->Session->read('Auth.User.id');
         $entity->created_user_id = $this->Session->read('Auth.User.id');
-        
+
     }
 
     public  function encrypt($pure_string, $secretHash) {
@@ -349,7 +350,7 @@ class DataManagementConnectionsTable extends ControllerActionTable
      * @param int $length
      * @return bool|string
      * @throws \Exception
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private static function generateRandomString($length = 4)
     {
@@ -357,7 +358,7 @@ class DataManagementConnectionsTable extends ControllerActionTable
         return substr(str_replace(['/', '+', '='], '', base64_encode($bytes)), 0, $length);
     }
 
-    
+
 
     /**
      * a common function to check whether there is an archive table or not.
@@ -368,7 +369,7 @@ class DataManagementConnectionsTable extends ControllerActionTable
      * @param string $db_name
      * @return string
      * @throws \Exception
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public static function hasArchiveTable($sourceTableName, $db_name = 'default')
     {
@@ -441,7 +442,7 @@ class DataManagementConnectionsTable extends ControllerActionTable
      * @param array $where
      * @return bool
      * @throws \Exception
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public static function hasArchiveRecords(string $table_name, array $where = [])
     {
@@ -452,22 +453,17 @@ class DataManagementConnectionsTable extends ControllerActionTable
         $archiveConnection = ConnectionManager::get($targetTableConnection);
         // if($targetTableName == 'assessment_item_results_archived'){
         //     $targetTableName = 'AssessmentItemResultsArchived';
-        // }  
-        
-        
-        if($targetTableName == 'assessment_item_results_archived'){
-            $tableLocator = new TableLocator();
-            $tableArchived = $tableLocator->get('AssessmentItemResultsArchived', [
-            'connection' => $archiveConnection]); 
-        }else if($targetTableName == 'institution_staff_attendances_archived'){
-            $tableLocator = new TableLocator();
-            $tableArchived = $tableLocator->get('institution_staff_attendances_archived', [
-            'connection' => $archiveConnection]); 
-        }else{
-            $tableLocator = new TableLocator();
-            $tableArchived =$tableLocator->get($targetTableName, [
-            'connection' => $archiveConnection]); 
+        // }
+
+
+        if ($targetTableName === '') {
+            return false;
         }
+        $tableClassName = self::getArchiveTableClassName($targetTableName);
+        $tableLocator = new TableLocator();
+        $tableArchived = $tableLocator->get($tableClassName, [
+            'connection' => $archiveConnection,
+        ]);
 
 
         /*echo "<pre>"; print_r($targetTableName);
@@ -493,25 +489,25 @@ die;*/
     function snakeToCamel($string) {
         // Split the string by underscores
         $words = explode('_', $string);
-    
+
         // Convert the first word to lowercase
         $camelCaseString = strtolower(array_shift($words));
-    
+
         // Capitalize the first letter of each remaining word and concatenate
         foreach ($words as $word) {
             $camelCaseString .= ucfirst(strtolower($word));
         }
-    
+
         return $camelCaseString;
     }
-    
+
 
     /**
      * common function to get archive table name and connection
      * @param $sourceTableName
      * @return array
      * @throws \Exception
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public static function getArchiveTableAndConnection($sourceTableName)
     {
@@ -548,7 +544,7 @@ die;*/
      * @param array $where - parameters, like institution_id, institution_class_id etc
      * @return array
      * @throws \Exception
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public static function getArchiveYears(string $table_name, array $where)
     {
@@ -560,23 +556,18 @@ die;*/
         if($targetTableName == 'assessment_item_results_archived'){
             $tableLocator = new TableLocator();
             $tableArchived = $tableLocator->get('AssessmentItemResultsArchived', [
-            'connection' => $remoteConnection]); 
+            'connection' => $remoteConnection]);
         }else{
             $tableLocator = new TableLocator();
             $tableArchived = $tableLocator->get($targetTableName, [
-            'connection' => $remoteConnection]); 
+            'connection' => $remoteConnection]);
         }
-        
-//        Log::write('debug', 'getArchiveYears');
-//        Log::write('debug', $where);
         $distinctYears = $tableArchived->find('all')
             ->where($where)
             ->select(['academic_period_id'])
             ->distinct(['academic_period_id'])
             ->toArray();
         $distinctYearValues = array_column($distinctYears, 'academic_period_id');
-//        Log::write('debug', '$distinctYearValues');
-//        Log::write('debug', $distinctYearValues);
         $uniqu_array = array_unique($distinctYearValues);
 
         return $uniqu_array;
@@ -587,7 +578,7 @@ die;*/
      * @param array $where
      * @return array
      * @throws \Exception
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public static function getArchiveAssessments(string $table_name, array $where)
     {
@@ -598,7 +589,7 @@ die;*/
         }
         $targetTableConnection = $targetTableNameAndConnection[1];
         $remoteConnection = ConnectionManager::get($targetTableConnection);
-        $tableArchived = TableRegistry::get($targetTableName, [
+        $tableArchived = TableRegistry::getTableLocator()->get($targetTableName, [
             'connection' => $remoteConnection,
         ]);
         $distinctResults = $tableArchived->find('all')
@@ -619,7 +610,7 @@ die;*/
      * @param array $where
      * @return array
      * @throws \Exception
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public static function getArchiveAssessmentPeriods(string $table_name, array $where)
     {
@@ -648,7 +639,7 @@ die;*/
      * @param array $where
      * @return array
      * @throws \Exception
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public static function getArchiveStudents(string $table_name, array $where)
     {
@@ -677,7 +668,7 @@ die;*/
      * @param array $where
      * @return array
      * @throws \Exception
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public static function getArchiveClasses(string $table_name, array $where)
     {
@@ -685,18 +676,16 @@ die;*/
         $targetTableName = $targetTableNameAndConnection[0];
         $targetTableConnection = $targetTableNameAndConnection[1];
         $remoteConnection = ConnectionManager::get($targetTableConnection);
-        
+
         if($targetTableName == 'assessment_item_results_archived'){
             $tableLocator = new TableLocator();
             $tableArchived = $tableLocator->get('AssessmentItemResultsArchived', [
-            'connection' => $remoteConnection]); 
+            'connection' => $remoteConnection]);
         }else{
            $tableArchived = TableRegistry::getTableLocator()->get($targetTableName, [
             'connection' => $remoteConnection,
         ]);
         }
-//        Log::write('debug', 'getArchiveYears');
-//        Log::write('debug', $where);
 
         if($table_name == 'assessment_item_results'){
             $distinctResults = $tableArchived->find('all')
@@ -713,24 +702,43 @@ die;*/
         }
 
         $distinctResultsValues = array_column($distinctResults, 'institution_class_id');
-//        Log::write('debug', '$distinctResultsValues');
-//        Log::write('debug', $distinctResultsValues);
         $uniqu_array = array_unique($distinctResultsValues);
 
         return $uniqu_array;
     }
 
     /**
+     * Map physical archive table name to Cake ORM table class alias for TableRegistry.
+     *
+     * @param string $targetTableName
+     * @return string
+     */
+    private static function getArchiveTableClassName($targetTableName)
+    {
+        $map = [
+            'institution_staff_attendances_archived' => 'Institution.StaffAttendancesArchived',
+            'institution_staff_leave_archived' => 'Institution.StaffLeaveArchived',
+            'assessment_item_results_archived' => 'Institution.AssessmentItemResultsArchived',
+        ];
+        return isset($map[$targetTableName]) ? $map[$targetTableName] : $targetTableName;
+    }
+
+    /**
      * @param $table_name
      * @return Table
+     * @throws \Cake\Http\Exception\NotFoundException when no archive table exists
      */
     public static function getArchiveTable($table_name)
     {
         $targetTableNameAndConnection = self::getArchiveTableAndConnection($table_name);
         $targetTableName = $targetTableNameAndConnection[0];
+        if ($targetTableName === '') {
+            throw new NotFoundException('Archive table not available for ' . $table_name);
+        }
         $targetTableConnection = $targetTableNameAndConnection[1];
         $remoteConnection = ConnectionManager::get($targetTableConnection);
-        $tableArchived = TableRegistry::getTableLocator()->get($targetTableName, [
+        $tableClassName = self::getArchiveTableClassName($targetTableName);
+        $tableArchived = TableRegistry::getTableLocator()->get($tableClassName, [
             'connection' => $remoteConnection,
         ]);
         return $tableArchived;
@@ -741,9 +749,13 @@ die;*/
 
         $targetTableNameAndConnection = self::getArchiveTableAndConnection($table_name);
         $targetTableName = $targetTableNameAndConnection[0];
+        if ($targetTableName === '') {
+            return [];
+        }
         $targetTableConnection = $targetTableNameAndConnection[1];
         $remoteConnection = ConnectionManager::get($targetTableConnection);
-        $tableArchived = TableRegistry::getTableLocator()->get($targetTableName, [
+        $tableClassName = self::getArchiveTableClassName($targetTableName);
+        $tableArchived = TableRegistry::getTableLocator()->get($tableClassName, [
             'connection' => $remoteConnection,
         ]);
         $distinctDates = $tableArchived->find('all')
@@ -765,9 +777,13 @@ die;*/
 
         $targetTableNameAndConnection = self::getArchiveTableAndConnection($table_name);
         $targetTableName = $targetTableNameAndConnection[0];
+        if ($targetTableName === '') {
+            return [];
+        }
         $targetTableConnection = $targetTableNameAndConnection[1];
         $remoteConnection = ConnectionManager::get($targetTableConnection);
-        $tableArchived = TableRegistry::getTableLocator()->get($targetTableName, [
+        $tableClassName = self::getArchiveTableClassName($targetTableName);
+        $tableArchived = TableRegistry::getTableLocator()->get($tableClassName, [
             'connection' => $remoteConnection,
         ]);
 //        Log::write('debug', 'getArchiveLeaveDays');

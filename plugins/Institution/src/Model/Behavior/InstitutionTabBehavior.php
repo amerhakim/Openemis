@@ -3,7 +3,7 @@
 namespace Institution\Model\Behavior;
 
 use ArrayObject;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\ORM\Behavior;
 use Cake\ORM\Entity;
 use Cake\Core\Configure;
@@ -28,7 +28,7 @@ class InstitutionTabBehavior extends Behavior
         return $events;
     }
 
-    public function beforeAction(Event $event, ArrayObject $extra = null)
+    public function beforeAction(EventInterface $event, ArrayObject $extra = null)
     {
         $model = $this->_table;
         if (!$extra) {
@@ -170,12 +170,14 @@ class InstitutionTabBehavior extends Behavior
         return $userID;
     }
 
-    public function onUpdateActionButtons(Event $event, Entity $entity, array $buttons)
+    public function onUpdateActionButtons(EventInterface $event, Entity $entity, array $buttons)
     {
         $buttons = $this->_table->onUpdateActionButtons($event, $entity, $buttons);
-        $buttons = $this->fixActionButtons($entity, $buttons);
+        if ($this->_table->getAlias() != "Positions") { // POCOR_9426
+            $buttons = $this->fixActionButtons($entity, $buttons);
+        }
         //POCOR-8561 -- Start
-        if($this->_table->alias == "Positions") {
+        if($this->_table->getAlias() == "InstitutionPositions") { // POCOR_9426
             $workflowStep = $this->_table->getWorkflowStep($entity);
             $isEditable = false;
             $isDeletable = false;
@@ -185,7 +187,7 @@ class InstitutionTabBehavior extends Behavior
                 $institutionId = $this->getInstitutionID() ;
                 $userId = $this->_table->Auth->user('id');
                 $roles = $this->_table->Institutions->getInstitutionRoles($userId, $institutionId);
-                $WorkflowStepsRoles = TableRegistry::get('Workflow.WorkflowStepsRoles');
+                $WorkflowStepsRoles = TableRegistry::getTableLocator()->get('Workflow.WorkflowStepsRoles');
                 $stepRoles = $WorkflowStepsRoles->getRolesByStep($workflowStep->id);
                 $securityRoleAllowedEdit=!empty(array_intersect($roles, $stepRoles));
             }
@@ -236,6 +238,11 @@ class InstitutionTabBehavior extends Behavior
         $institutionID = $this->getInstitutionID();
 
         $actions = ['view', 'edit'];
+
+        //POCOR-9273
+        if ($this->_table->request->getParam('action') && $this->_table->request->getParam('action') == 'Programmes') {
+            $actions[] = 'remove';
+        }
 
         foreach ($actions as $action) {
             if (isset($buttons[$action])) {
@@ -293,18 +300,45 @@ class InstitutionTabBehavior extends Behavior
                     if (isset($url[2])) {
                         unset($url[2]);
                     }
-                    $queryString = $model->getQueryString();
-                    $queryString['id'] = $entity->id;
-                    if(empty($institutionID) && ($url['plugin'] == 'Institution' && $url['controller'] == 'Institutions' && $url['action'] == 'Institutions' && $url[0] == 'view')){
-                        $queryString['institution_id'] = $entity->id;
-                    }else{
-                        $queryString['institution_id'] = $institutionID;
+                    // StaffBehaviours view: preserve existing encoded pass if it already has institution_id and staff_id (from Staff table), so we do not overwrite with incomplete queryString
+                    $preserveUrl = false;
+                    if ($url_action == 'StaffBehaviours' && isset($url[1])) {
+                        try {
+                            $decoder = method_exists($model, 'paramsDecode') ? $model : $model->controller;
+                            $decoded = $decoder->paramsDecode($url[1]);
+                            if (!empty($decoded['institution_id']) && !empty($decoded['id'])) {
+                                $preserveUrl = true;
+                            }
+                        } catch (\Exception $e) {
+                            // ignore
+                        }
                     }
-                    //$queryString['institution_id'] = $institutionID;
-                    foreach ($appliedActions[$url_action] as $additionalParam) {
-                        $queryString[$additionalParam] = $entity->{$additionalParam};
+                    if (!$preserveUrl) {
+                        $queryString = $model->getQueryString();
+                        if (!is_array($queryString)) {
+                            $queryString = [];
+                        }
+                        $queryString['id'] = $entity->id;
+                        if (empty($institutionID) && ($url['plugin'] == 'Institution' && $url['controller'] == 'Institutions' && isset($url['action']) && $url['action'] == 'Institutions' && isset($url[0]) && $url[0] == 'view')) {
+                            $queryString['institution_id'] = $entity->id;
+                        } else {
+                            $queryString['institution_id'] = $institutionID;
+                        }
+                        if ($url_action == 'StaffBehaviours') {
+                            if (empty($queryString['institution_id']) && isset($entity->institution_id)) {
+                                $queryString['institution_id'] = $entity->institution_id;
+                            }
+                            if (empty($queryString['staff_id']) && isset($entity->staff_id)) {
+                                $queryString['staff_id'] = $entity->staff_id;
+                            }
+                        }
+                        if (!empty($appliedActions[$url_action])) {
+                            foreach ($appliedActions[$url_action] as $additionalParam) {
+                                $queryString[$additionalParam] = $entity->{$additionalParam} ?? null;
+                            }
+                        }
+                        $url['1'] = $model->paramsEncode($queryString);
                     }
-                    $url['1'] = $model->paramsEncode($queryString);
                     $buttons[$action]['url'] = $url;
                 }
 
@@ -316,7 +350,7 @@ class InstitutionTabBehavior extends Behavior
         return $buttons;
     }
 
-    public function addDeleteBeforeAction(Event $event = null, ArrayObject $extra = null)
+    public function addDeleteBeforeAction(EventInterface $event = null, ArrayObject $extra = null)
     {
         //echo "<pre>"; print_r($this->_table->ControllerAction); echo'test'; die;
         if ($extra == null) {
@@ -467,10 +501,10 @@ class InstitutionTabBehavior extends Behavior
         }//PCOOR-8388 ends
 
         // POCOR-8074-QueryStringProfile start
-        $labels_tbl = TableRegistry::get('System.Labels');   //POCOR-8056
+        $labels_tbl = TableRegistry::getTableLocator()->get('System.Labels');   //POCOR-8056
         $curricular_label_Data = $labels_tbl->find('all',['conditions'=>['field'=>'institution_curriculars']])->first();//POCOR-8056
         if(empty($curricular_label_Data->name)){
-            $curricular_label_Data->name = "Institution Curriculars";
+            $curricular_label_Data->name = "Curriculars"; //POCOR-9432
         }
 
         $tabElements = [];

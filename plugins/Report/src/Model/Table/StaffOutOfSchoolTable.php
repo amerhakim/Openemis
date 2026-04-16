@@ -3,7 +3,7 @@ namespace Report\Model\Table;
 use ArrayObject;
 use Cake\ORM\Entity;
 use Cake\ORM\Query;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Network\Request;
 use App\Model\Table\AppTable;
 use Cake\ORM\TableRegistry;
@@ -20,7 +20,7 @@ class StaffOutOfSchoolTable extends AppTable  {
             'pages' => false
         ]);
     }
-    public function onExcelBeforeQuery (Event $event, ArrayObject $settings, Query $query) {
+    public function onExcelBeforeQuery (EventInterface $event, ArrayObject $settings, Query $query) {
         $requestData = json_decode($settings['process']['params']);
         $academicPeriodId = $requestData->academic_period_id;
         //POCOR-7661::Start
@@ -28,17 +28,20 @@ class StaffOutOfSchoolTable extends AppTable  {
         $conditions=[];
 
         $join['areas'] = [
+            'table' => 'areas',
             'type' => 'left',
-            'conditions'=>[ 'areas.id = StaffOutOfSchool.address_area_id']
-            ]; 
+            'conditions' => ['areas.id = StaffOutOfSchool.address_area_id']
+        ];
         $join['area_administratives'] = [
+            'table' => 'area_administratives',
             'type' => 'left',
-            'conditions'=>[ 'area_administratives.id = StaffOutOfSchool.birthplace_area_id']
-            ]; 
+            'conditions' => ['area_administratives.id = StaffOutOfSchool.birthplace_area_id']
+        ];
         $join['genders'] = [
+            'table' => 'genders',
             'type' => 'inner',
-            'conditions'=>[ 'genders.id = StaffOutOfSchool.gender_id']
-            ]; 
+            'conditions' => ['genders.id = StaffOutOfSchool.gender_id']
+        ]; 
     
         $join['school_staff'] = [
         'type' => 'left',
@@ -117,7 +120,7 @@ class StaffOutOfSchoolTable extends AppTable  {
         //POCOR-7661::End
            
     }
-    public function onExcelUpdateFields(Event $event, ArrayObject $settings, ArrayObject $fields) {
+    public function onExcelUpdateFields(EventInterface $event, ArrayObject $settings, ArrayObject $fields) {
         
         $extraField[] = [
             'key' => 'StaffOutOfSchoolTable.openemis_no',

@@ -9,6 +9,7 @@ use DateTimeInterface;
 use Exception;
 use InvalidArgumentException;
 use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\I18n\Time;
 use Cake\I18n\Date;
 use Cake\Http\Session;
@@ -35,7 +36,10 @@ use PhpOffice\PhpSpreadsheet\Cell\Coordinate;
 use PhpOffice\PhpSpreadsheet\Cell\DataValidation;
 use PhpOffice\PhpSpreadsheet\Worksheet\Drawing; // POCOR-8683
 use PhpOffice\PhpSpreadsheet\Writer\Xlsx;
+use PhpOffice\PhpSpreadsheet\Writer\Xls;
 use function PHPUnit\Framework\isEmpty;
+use PhpOffice\PhpSpreadsheet\Style\Alignment; // POCOR-9364
+use PhpOffice\PhpSpreadsheet\Cell\DataType; // POCOR-9364
 
 /**
  * ImportBehavior is to be used with import_mapping table.
@@ -110,12 +114,15 @@ class ImportBehavior extends Behavior
         'ods' => ['application/vnd.oasis.opendocument.spreadsheet'],
         'zip' => ['application/zip']
     ];
-    private $institutionId = false;
+    protected $institutionId = false;
     private $recordHeader = '';
     private $customText = '';
 
     public function initialize(array $config): void
     {
+        //POCOR-9584: start - debug logging for ImportOutcomeResults/add black screen
+        //// Log::debug('@ImportBehavior::initialize START table=' . $this->_table->getAlias() . ' config_plugin=' . json_encode($config['plugin'] ?? null) . ' config_model=' . json_encode($config['model'] ?? null)); //[TEMP-LOG]
+        //POCOR-9584: end
         $fileTypes = $this->getConfig('fileTypes');
         $allowableFileTypes = [];
         if ($fileTypes) {
@@ -150,7 +157,7 @@ class ImportBehavior extends Behavior
         $this->AcademicPeriods = self::getDynamicTableInstance('AcademicPeriod.AcademicPeriods');
     }
 
-    private function isCustomText()
+    protected function isCustomText()
     {
         // POCOR-8683 start
         $headings = $this->getConfig('headings') ?? [];
@@ -194,7 +201,7 @@ class ImportBehavior extends Behavior
     }
 
     // POCOR-9080 start
-    public function onUpdateToolbarButtons(Event $event, ArrayObject $buttons, ArrayObject $toolbarButtons, array $attr, $action, $isFromModel)
+    public function onUpdateToolbarButtons(EventInterface $event, ArrayObject $buttons, ArrayObject $toolbarButtons, array $attr, $action, $isFromModel)
     {
         $this->setupDownloadUrlIfAddAction($action, $toolbarButtons, $buttons);
         $this->setupBackButtonUrl($toolbarButtons);
@@ -202,28 +209,59 @@ class ImportBehavior extends Behavior
 
     private function setupDownloadUrlIfAddAction($action, &$toolbarButtons, $buttons)
     {
+        // Log::debug('@ImportBehavior::setupDownloadUrlIfAddAction action=' . json_encode($action) . ' institutionId=' . json_encode($this->institutionId)); //[TEMP-LOG]
         if ($action !== 'add') {
             return;
         }
 
         $downloadUrl = $toolbarButtons['back']['url'];
+
         $downloadUrl[0] = 'template';
 
         if ($buttons['add']['url']['action'] === 'ImportInstitutionSurveys') {
             $downloadUrl[1] = $buttons['add']['url'][1];
         } else {
-            $downloadUrl[1] = $this->_table->paramsEncode(['institution_id' => $this->institutionId]);
+            //POCOR-9584: start - always carry full pass[1] from current request so all context params
+            //   (class_id, academic_period_id, competency_template_id, etc.) survive to the template URL.
+            //   Fall back to encoding only institution_id if pass[1] is absent.
+            $fullEncodedParam = $this->_table->request->getParam('pass')[1] ?? null;
+            if ($fullEncodedParam) {
+                $downloadUrl[1] = $fullEncodedParam;
+            } elseif ($this->institutionId) {
+                $downloadUrl[1] = $this->_table->paramsEncode(['institution_id' => $this->institutionId]);
+            }
+            //POCOR-9584: end
         }
 
+        //POCOR-9584: start - carry any non-empty query params (set by addAfterAction withQueryParams) to the template URL
+        //   so methods like getCompetencyCriteriasArray() can read competency_item, competency_period, etc. on the GET request
+        $allQueryParams = $this->_table->request->getQueryParams();
+        // Log::debug('@ImportBehavior::setupDownloadUrlIfAddAction allQueryParams before filter=' . json_encode($allQueryParams)); //[TEMP-LOG]
+        $queryParams = array_filter($allQueryParams, fn($v) => $v !== null && $v !== '' && $v !== '0');
+        // Log::debug('@ImportBehavior::setupDownloadUrlIfAddAction queryParams after filter=' . json_encode($queryParams)); //[TEMP-LOG]
+        if (!empty($queryParams)) {
+            $downloadUrl['?'] = $queryParams;
+        }
+        //POCOR-9584: end
+
         $url = Router::url($downloadUrl);
+        // Log::debug('@ImportBehavior::setupDownloadUrlIfAddAction final url=' . json_encode($url)); //[TEMP-LOG]
         $this->_table->controller->set('downloadOnClick', "javascript:window.location.href='{$url}'");
     }
 
     private function setupBackButtonUrl(&$toolbarButtons)
     {
+        // Log::debug('@ImportBehavior::setupBackButtonUrl start backUrl=' . json_encode($toolbarButtons['back']['url'] ?? null) . ' institutionId=' . json_encode($this->institutionId) . ' pass=' . json_encode($this->_table->request->getParam('pass'))); //[TEMP-LOG]
         if (!empty($this->getConfig('backUrl'))) {
             $toolbarButtons['back']['url'] = array_merge($toolbarButtons['back']['url'], $this->getConfig('backUrl'));
-            $toolbarButtons['back']['url'][1] = $this->_table->paramsEncode(['institution_id' => $this->institutionId]);
+            //POCOR-9584: start - only add encoded [1] when institutionId is set; otherwise clear stale pass params
+            if ($this->institutionId) {
+                $toolbarButtons['back']['url'][1] = $this->_table->paramsEncode(['institution_id' => $this->institutionId]);
+            } else {
+                unset($toolbarButtons['back']['url'][0]);
+                unset($toolbarButtons['back']['url'][1]);
+            }
+            //POCOR-9584: end
             return;
         }
 
@@ -235,9 +273,22 @@ class ImportBehavior extends Behavior
         } elseif ($plugin === 'Institution' && $this->institutionId) {
             $toolbarButtons['back']['url'] = $this->generateInstitutionBackUrl($toolbarButtons['back']['url'], $firstParam);
         } else {
-            $toolbarButtons['back']['url']['action'] = 'index';
-            unset($toolbarButtons['back']['url'][0]);
+            //POCOR-9584: start - Staff context
+            //   - For 'results': flip [0] from 'results' to 'index'; keep action (model alias) unchanged
+            //   - For other sub-actions (add/index): do NOT touch action or [0] here —
+            //     ImportStaffQualificationsTable::onUpdateToolbarButtons owns those (fires before this)
+            //     and unsetting [0] here would undo its work regardless of firing order
+            //   - Always carry the full encoded param from pass[1] so staff_id/user_id are preserved
+            $fullEncodedParam = $this->_table->request->getParam('pass')[1] ?? null;
+            if ($firstParam === 'results') {
+                $toolbarButtons['back']['url'][0] = 'index';
+            }
+            if ($fullEncodedParam) {
+                $toolbarButtons['back']['url'][1] = $fullEncodedParam;
+            }
+            //POCOR-9584: end
         }
+        // Log::debug('@ImportBehavior::setupBackButtonUrl end backUrl=' . json_encode($toolbarButtons['back']['url'] ?? null)); //[TEMP-LOG]
     }
 
     private function generateDirectoryBackUrl(array $url, $firstParam): array
@@ -281,13 +332,19 @@ class ImportBehavior extends Behavior
     }
     // POCOR-9080 end
 
-    public function onGetFormButtons(Event $event, ArrayObject $buttons)
+    public function onGetFormButtons(EventInterface $event, ArrayObject $buttons)
     {
         $buttons[0]['name'] = '<i class="fa kd-import"></i> ' . __('Import');
     }
 
     public function beforeAction($event)
     {
+        //POCOR-9584: start - debug logging for ImportOutcomeResults/add black screen
+        // Log::debug('@ImportBehavior::beforeAction START table=' . $this->_table->getAlias()); //[TEMP-LOG]
+        // Log::debug('@ImportBehavior::beforeAction passParams=' . json_encode($this->_table->request->getParam('pass'))); //[TEMP-LOG]
+        // Log::debug('@ImportBehavior::beforeAction routeAction=' . json_encode($this->_table->request->getParam('action'))); //[TEMP-LOG]
+        //POCOR-9584: end
+
         $session = $this->_table->Session;
         if ($session->check('Institution.Institutions.id')) {
             $this->institutionId = $session->read('Institution.Institutions.id');
@@ -300,6 +357,10 @@ class ImportBehavior extends Behavior
             $this->institutionId = isset($queryString['institution_id']) ? $queryString['institution_id'] : $this->institutionId ;
         }
         $this->sessionKey = $this->getConfig('plugin') . '.' . $this->getConfig('model') . '.Import.data';
+
+        //POCOR-9584: start - debug logging for ImportOutcomeResults/add black screen
+        // Log::debug('@ImportBehavior::beforeAction institutionId=' . json_encode($this->institutionId) . ' sessionKey=' . $this->sessionKey); //[TEMP-LOG]
+        //POCOR-9584: end
 
         $this->_table->ControllerAction->field('plugin', ['visible' => false]);
         $this->_table->ControllerAction->field('model', ['visible' => false]);
@@ -353,26 +414,26 @@ class ImportBehavior extends Behavior
 
     /**
      * addBeforePatch turns off the validation when patching entity with post data, and check the uploaded file size.
-     * @param Event $event [description]
+     * @param EventInterface $event [description]
      * @param Entity $entity [description]
      * @param ArrayObject $data [description]
      * @param ArrayObject $options [description]
      *
      * Refer to phpFileUploadErrors below for the list of file upload errors defination.
      */
-    public function addBeforePatch(Event $event, Entity $entity, ArrayObject $data, ArrayObject $options)
+    public function addBeforePatch(EventInterface $event, Entity $entity, ArrayObject $data, ArrayObject $options)
     {
         $options['validate'] = 'importFile';
     }
 
     /**
      * Actual Import business logics reside in this function
-     * @param Event $event Event object
+     * @param EventInterface $event Event object
      * @param Entity $entity Entity object containing the uploaded file parameters
      * @param ArrayObject $data Event object
      * @return Response             Response object
      */
-    public function addBeforeSave(Event $event, Entity $entity, ArrayObject $data)
+    public function addBeforeSave(EventInterface $event, Entity $entity, ArrayObject $data)
     {
         /**
          * currently, extending the max execution time for individual scripts from the default of 30 seconds to 180 seconds
@@ -385,13 +446,10 @@ class ImportBehavior extends Behavior
         return function ($model, $entity) {
             $errors = $entity->getErrors();
             if (!empty($errors)) {
-                // set error message for php file upload errors
-                $fileError = Hash::get($entity->invalid(), 'select_file.error');
-                if (!empty($fileError)) {
-                    $errorMessage = $model->getMessage("fileUpload.$fileError");
-                    if ($errorMessage != '[Message Not Found]') {
-                        $entity->getErrors('select_file', $errorMessage, true);
-                    }
+                $fileObj = $entity->get('select_file');
+                if (!$fileObj || $fileObj->getError() === UPLOAD_ERR_NO_FILE) {
+                    $entity->setError('select_file', __('Please select a file to upload.'));
+                    return false;
                 }
 
                 return false;
@@ -412,11 +470,14 @@ class ImportBehavior extends Behavior
             // $objReader = PHPExcel_IOFactory::createReader($inputFileType);
             $uploadedName = $fileObj->getClientFilename();
             $uploaded = $fileObj->getStream()->getMetadata('uri');
+            // Log::debug('@ImportBehavior::processImport uploaded_name=' . json_encode($uploadedName) . ', path=' . json_encode($uploaded)); //[TEMP-LOG]
 
             try {
                 $inputFileType = IOFactory::identify($uploaded);
+                // Log::debug('@ImportBehavior::processImport inputFileType=' . json_encode($inputFileType)); //[TEMP-LOG]
                 $objReader = IOFactory::createReader($inputFileType);
                 $objPHPExcel = $objReader->load($uploaded);
+                // Log::debug('@ImportBehavior::processImport file loaded successfully'); //[TEMP-LOG]
             } catch (\Exception $e) {
                 throw new NotFoundException(__('Error loading file: ') . $e->getMessage());
             }
@@ -428,21 +489,24 @@ class ImportBehavior extends Behavior
             $dataPassed = [];
             $extra = new ArrayObject(['lookup' => [], 'entityValidate' => true]);
 
-            $activeModel = TableRegistry::get($this->getConfig('plugin') . '.' . $this->getConfig('model'));
+            $activeModel = TableRegistry::getTableLocator()->get($this->getConfig('plugin') . '.' . $this->getConfig('model'));
+            // Log::debug('@ImportBehavior::processImport activeModel_alias=' . json_encode($activeModel->getAlias()) . ', plugin=' . json_encode($this->getConfig('plugin')) . ', model=' . json_encode($this->getConfig('model'))); //[TEMP-LOG]
             $activeModel->addBehavior('DefaultValidation');
 
             $maxRows = $this->getConfig('max_rows');
             $maxRows = $maxRows + 2;
             $sheet = $objPHPExcel->getSheet(0);
             $highestRow = $sheet->getHighestRow();
+            ($this->isCustomText()) ? $this->recordHeader = 3 : $this->recordHeader = 2;
+            // Log::debug('@ImportBehavior::processImport highestRow=' . $highestRow . ', maxRows=' . $maxRows . ', recordHeader=' . $this->recordHeader . ', isCustomText=' . json_encode($this->isCustomText())); //[TEMP-LOG]
             if ($highestRow > $maxRows) {
+                // Log::debug('@ImportBehavior::processImport EXIT: over_max_rows'); //[TEMP-LOG]
                 $entity->getErrors('select_file', [$this->getExcelLabel('Import', 'over_max_rows')], true);
                 return false;
             }
 
-            ($this->isCustomText()) ? $this->recordHeader = 3 : $this->recordHeader = 2;
-
             if ($highestRow == $this->recordHeader) {
+                // Log::debug('@ImportBehavior::processImport EXIT: no_answers (file is empty/header only)'); //[TEMP-LOG]
                 $entity->getErrors('select_file', [$this->getExcelLabel('Import', 'no_answers')], true);
                 return false;
             }
@@ -451,14 +515,39 @@ class ImportBehavior extends Behavior
 
             for ($row = $startCheck; $row <= $highestRow; ++$row) {
                 if ($row == $this->recordHeader) { // skip header but check if the uploaded template is correct
-                    if (!$this->isCorrectTemplate($header, $sheet, $totalColumns, $row)) {
-                        $entity->getErrors('select_file', [$this->getExcelLabel('Import', 'wrong_template')], true);
+                    // Log::debug('@ImportBehavior::processImport checking template on row=' . $row . ', header=' . json_encode($header) . ', totalColumns=' . $totalColumns); //[TEMP-LOG]
+                    $templateOk = $this->isCorrectTemplate($header, $sheet, $totalColumns, $row);
+                    // Log::debug('@ImportBehavior::processImport isCorrectTemplate=' . json_encode($templateOk)); //[TEMP-LOG]
+                    if (!$templateOk) {
+                        //POCOR-9584: start - compute column mismatches for meaningful error
+                        $cellsValue = [];
+                        for ($col = 1; $col <= $totalColumns; $col++) {
+                            $cellsValue[] = $sheet->getCellByColumnAndRow($col, $row)->getValue();
+                        }
+                        $mismatches = [];
+                        foreach ($header as $i => $expected) {
+                            $actual = isset($cellsValue[$i]) ? $cellsValue[$i] : '(missing)';
+                            if ($expected !== $actual) {
+                                $mismatches[] = 'col ' . ($i + 1) . ': expected "' . $expected . '", got "' . $actual . '"';
+                            }
+                        }
+                        if (count($cellsValue) > count($header)) {
+                            for ($i = count($header); $i < count($cellsValue); $i++) {
+                                $mismatches[] = 'col ' . ($i + 1) . ': unexpected column "' . $cellsValue[$i] . '"';
+                            }
+                        }
+                        $mismatchDetail = implode('; ', $mismatches);
+                        Log::error('@ImportBehavior::processImport wrong_template - ' . $mismatchDetail);
+                        // Log::debug('@ImportBehavior::processImport EXIT: wrong_template - ' . $mismatchDetail); //[TEMP-LOG]
+                        $this->_table->Alert->error(__('Wrong template: please re-download the template. Column mismatch: ') . $mismatchDetail, ['type' => 'string', 'reset' => true]); //POCOR-9584
+                        //POCOR-9584: end
                         return false; //POCOR-8343
                     }
                     continue;
                 }
 //                if ($row == $highestRow) { // check if the row cells are really empty, if yes then end the loop
                     if ($this->checkRowCells($sheet, $totalColumns, $row) === false) {
+                        // Log::debug('@ImportBehavior::processImport row=' . $row . ' SKIPPED by checkRowCells (appears empty)'); //[TEMP-LOG]
                         continue;
                     }
 //                }
@@ -493,6 +582,7 @@ class ImportBehavior extends Behavior
                     $activeModel->setImportValidationPassed();
                 }
 
+                // Log::debug('@ImportBehavior::processImport row=' . json_encode($row) . ', tempRow=' . json_encode($tempRow->getArrayCopy())); //[TEMP-LOG]
                 $tempRow = $tempRow->getArrayCopy();
 
                 // $tempRow['entity'] must exists!!! should be set in individual model's onImportCheckUnique function
@@ -505,16 +595,55 @@ class ImportBehavior extends Behavior
                     $tableEntity = $tempRow['entity'];
                     unset($tempRow['entity']);
                 }
-
+                $feature = $this->_table->request->getData()['ImportStaff']['feature'] ?? null;
                 if ($extra['entityValidate'] == true) {
+                    //POCOR-9394[START]
+                    //POCOR-9417[START]
+                    $AcademicPeriods = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
+                    $academic_period_id = $AcademicPeriods->getCurrent();
+                    if (isset($tempRow['academic_period_id'])) { //POCOR-9417
+                        $academic_period_id = $tempRow['academic_period_id'];
+                    } else {
+                        $tempRow['academic_period_id'] = $academic_period_id;
+                    }
+                    //POCOR-9532 start
+                    if ($feature === 'Institution.Institutions.ImportStaff') {
+                        // CASE 1: XLSX has end_date → KEEP IT
+                        if (!empty($tempRow['end_date'])) {
+                            // normalize end_year
+                            $tempRow['end_year'] = date(
+                                'Y',
+                                strtotime(str_replace('/', '-', $tempRow['end_date']))
+                            );
+
+                        }
+                        // CASE 2: XLSX end_date EMPTY → KEEP NULL
+                        else {
+                            $tempRow['end_date'] = null;
+                            $tempRow['end_year'] = null;
+                        }
+                        //POCOR-9532 end
+                    }elseif($academic_period_id)
+                    {
+                        $AcademicPeriodsData = $AcademicPeriods
+                            ->find('all')
+                            ->select([$AcademicPeriods->aliasField('end_date')])
+                            ->where([$AcademicPeriods->aliasField('id') => $academic_period_id])
+                            ->first();
+                        $tempRow['end_date'] = $AcademicPeriodsData->end_date->format('d/m/Y');
+                    } //POCOR-9417[END]
+                    //POCOR-9394[END]
+
                     // added for POCOR-4577 import staff leave for workflow related record to save the transition record
                     $tempRow['action_type'] = 'imported';
                     $tempRow['student_id'] = (int) $tempRow['student_id'];
+                    // Log::debug('@ImportBehavior::processImport patchEntity with tempRow=' . json_encode($tempRow)); //[TEMP-LOG]
                     //$activeModel->patchEntity($tableEntity, $tempRow);
                     $tableEntity = $activeModel->patchEntity($tableEntity, $tempRow);
                 }
 
                 $errors = $tableEntity->getErrors();
+                // Log::debug('@ImportBehavior::processImport errors_after_patchEntity=' . json_encode($errors)); //[TEMP-LOG]
                 $rowInvalidCodeCols = $rowInvalidCodeCols->getArrayCopy();
 
                 // to-do: saving of entity into table with composite primary keys (Exam Results) give wrong isNew value
@@ -523,7 +652,44 @@ class ImportBehavior extends Behavior
                 if ($extra['entityValidate'] == true) {
                     // POCOR-4258 - shifted saving model before updating errors to implement try-catch to catch database errors
                     try {
+                        //POCOR-9294[START]
+                        // $checkRequest = $this->_table->request->getData()['ImportStudentAdmission']['feature'];
+                        // if($checkRequest == 'Institution.Institutions.ImportStudentAdmission'){
+                        //     $AcademicPeriods = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
+                        //     $AcademicPeriodsData = $AcademicPeriods
+                        //             ->find('all')
+                        //             ->select([$AcademicPeriods->aliasField('start_year'), $AcademicPeriods->aliasField('end_year')])
+                        //             ->where([$AcademicPeriods->aliasField('id') => $tableEntity['academic_period_id']])
+                        //             ->first();
+
+                        //     $tableEntity['student_status_id'] = 1;
+                        //     $tableEntity['start_year'] = $AcademicPeriodsData->start_year;
+                        //     $tableEntity['end_year'] = $AcademicPeriodsData->end_year;
+                        //     $activeModel = TableRegistry::getTableLocator()->get('Institution.InstitutionStudents');
+                        //     $supprtiveModel = TableRegistry::getTableLocator()->get('Institution.InstitutionClassStudents');
+                        //     $newEntity = $activeModel->save($tableEntity);
+                        // }else{
+                        //     $newEntity = $activeModel->save($tableEntity); // Initial code
+                        // }
+                        //POCOR-9294[END]
+                        // Log::debug('@ImportBehavior::processImport attempting save with entity=' . json_encode($tableEntity->toArray())); //[TEMP-LOG]
+                        //$model->log('@ImportBehavior pre-save errors=' . json_encode($errors), 'debug');
+                        //POCOR-9583 Start
+                        if($activeModel->getAlias() == 'AssessmentItemResults' && isset($tableEntity->institution_class_id)) {
+                            $tableEntity->set('institution_classes_id', $tableEntity->institution_class_id);
+                        } 
+                        //POCOR-9583 End
                         $newEntity = $activeModel->save($tableEntity);
+                        // Log::debug('@ImportBehavior::processImport save result newEntity=' . json_encode($newEntity ? 'saved' : 'failed')); //[TEMP-LOG]
+                        //POCOR-9584: merge errors set during beforeSave (not captured before save() runs)
+                        if (!$newEntity) {
+                            $afterSaveErrors = $tableEntity->getErrors();
+                            // Log::debug('@ImportBehavior::processImport afterSaveErrors=' . json_encode($afterSaveErrors)); //[TEMP-LOG]
+                            //$model->log('@ImportBehavior post-save errors=' . json_encode($afterSaveErrors), 'debug');
+                            $errors = array_merge($errors, $afterSaveErrors);
+                            // Log::debug('@ImportBehavior::processImport merged_errors=' . json_encode($errors)); //[TEMP-LOG]
+                            //$model->log('@ImportBehavior merged errors=' . json_encode($errors), 'debug');
+                        }
                     } catch (Exception $e) {
                         $newEntity = false;
                         $message = $e->getMessage();
@@ -561,6 +727,10 @@ class ImportBehavior extends Behavior
                             } else {
                                 if (in_array($field, ['student_name', 'staff_name'])) {
                                     $rowCodeError .= '<li>' . $arr[key($arr)] . '</li>';
+                                    $rowCodeErrorForExcel[] = $arr[key($arr)];
+                                }
+                                else{
+                                    $rowCodeError .= '<li>' . $field . '</li>';
                                     $rowCodeErrorForExcel[] = $arr[key($arr)];
                                 }
                                 $model->log('@ImportBehavior line ' . __LINE__ . ': ' . $activeModel->getRegistryAlias() . ' -> ' . $field . ' => ' . $arr[key($arr)], 'info');
@@ -624,7 +794,19 @@ class ImportBehavior extends Behavior
                 $queryString = $this->_table->paramsDecode($request->getParam('pass')[1]);
                 $this->institutionId = isset($queryString['institution_id']) ? $queryString['institution_id'] : $this->institutionId ;
             }
-            $url[1] =  $this->_table->paramsEncode(['institution_id' => $this->institutionId]);
+            //POCOR-9584: start - carry full encoded params to results redirect; use direct key assignment
+            //   (array_merge renumbers integer keys, breaking pass param order)
+            $fullEncodedParam = $request->getParam('pass')[1] ?? null;
+            // Log::debug('@ImportBehavior::processImport url_before=' . json_encode($url) . ' pass=' . json_encode($request->getParam('pass')) . ' fullEncodedParam=' . json_encode($fullEncodedParam)); //[TEMP-LOG]
+            if ($fullEncodedParam) {
+                $url[1] = $fullEncodedParam;
+            } else {
+                $url[1] = $this->_table->paramsEncode(['institution_id' => $this->institutionId]);
+            }
+            // Strip stale query params from results redirect URL (e.g. period=34 carried from add page)
+            unset($url['?']);
+            // Log::debug('@ImportBehavior::processImport url_after=' . json_encode($url)); //[TEMP-LOG]
+            //POCOR-9584: end
 
             return $model->controller->redirect($url);
         };
@@ -680,7 +862,7 @@ class ImportBehavior extends Behavior
         try {
             $objWriter->save($excelPath);
         } catch (\Throwable $th) {
-
+            Log::debug(print_r([__FUNCTION__ => $th->getMessage()], true));
         }
 
         $this->performDownload($excelFile);
@@ -1112,12 +1294,30 @@ class ImportBehavior extends Behavior
                 } else {
                     $values = $record['data'];
                 }
+                $rowNumber = $index + $rowData;  // POCOR-9364
                 $activeSheet->getRowDimension(($index + $rowData))->setRowHeight(15);
                 foreach ($values as $key => $value) {
-                    $alpha = $this->getExcelColumnAlpha((string)((int)$key + 1)); // PhpSpreadsheet, rows and columns are typically start 1-indexed not 0 index
-                    $activeSheet->setCellValue($alpha . ($index + $rowData), $value);
+                    // POCOR-9364 start
+                    $alpha = $this->getExcelColumnAlpha((string)((int)$key + 1));
+                    $cell  = $alpha . $rowNumber;
+
+                    // Write explicitly as string to keep "\n" literal
+                    $activeSheet->setCellValueExplicit($cell, (string)$value, DataType::TYPE_STRING);
                     $activeSheet->getColumnDimension($alpha)->setAutoSize(true);
 
+                    // If this cell contains a newline, enable wrap and bump row height
+                    if (is_string($value) && strpos($value, "\n") !== false) {
+                        $activeSheet->getStyle($cell)->getAlignment()
+                            ->setWrapText(true)
+                            ->setVertical(Alignment::VERTICAL_TOP)
+                            ->setHorizontal(Alignment::HORIZONTAL_LEFT);
+
+                        // Simple height heuristic: 15px per line (tweak as needed)
+                        $lines = substr_count($value, "\n") + 1;
+                        $activeSheet->getRowDimension($rowNumber)
+                            ->setRowHeight(max(15, 15 * $lines));
+                        // POCOR-9364 end
+                    }
                     if ($key == (count($values) - 1) && $type == 'failed') {
                         $suggestedRowHeight = $this->suggestRowHeight(strlen($value), 15);
                         $activeSheet->getRowDimension(($index + $rowData))->setRowHeight($suggestedRowHeight);
@@ -1136,6 +1336,7 @@ class ImportBehavior extends Behavior
             try {
                 $objWriter->save($excelPath);
             } catch (\Throwable $th) {
+                Log::debug(print_r([__FUNCTION__ => $th->getMessage()], true));
 
             }
 
@@ -1319,7 +1520,7 @@ class ImportBehavior extends Behavior
                 $lookupPlugin = $mappingRow->lookup_plugin;
                 $lookupModel = $mappingRow->lookup_model;
                 $lookupColumn = $mappingRow->lookup_column;
-                $lookupModelObj = TableRegistry::get($lookupModel, ['className' => $lookupPlugin . '.' . $lookupModel]);
+                $lookupModelObj = TableRegistry::getTableLocator()->get($lookupModel, ['className' => $lookupPlugin . '.' . $lookupModel]);
 
                 $lookupValues = $lookupModelObj->getList($lookupModelObj->find());
                 $emptyCodeRecords = $lookupValues;
@@ -1359,7 +1560,6 @@ class ImportBehavior extends Behavior
             ])
             ->order($model->aliasField('order'))
             ->toArray();
-
         $data = new ArrayObject;
         foreach ($mapping as $row) {
             $foreignKey = $row->foreign_key;
@@ -1378,7 +1578,7 @@ class ImportBehavior extends Behavior
             $modelData = [];
             if ($foreignKey == self::FIELD_OPTION) {
                 if (TableRegistry::exists($lookupModel)) {
-                    $relatedModel = TableRegistry::get($lookupModel);
+                    $relatedModel = TableRegistry::getTableLocator()->get($lookupModel);
                 } elseif ($mappingModel == 'Student.Extracurriculars' && $lookupModel == 'Users') {
                     $institutionId = 0;
                     $session = $this->_table->Session;
@@ -1386,9 +1586,9 @@ class ImportBehavior extends Behavior
                         $institutionId = $session->read('Institution.Institutions.id');
                     }
 
-                    $relatedModel = TableRegistry::get($lookupModel, ['className' => $lookupPlugin . '\Model\Table\\' . $lookupModel . 'Table'])->findStudents($institutionId);
+                    $relatedModel = TableRegistry::getTableLocator()->get($lookupModel, ['className' => $lookupPlugin . '\Model\Table\\' . $lookupModel . 'Table'])->findStudents($institutionId);
                 } else {
-                    $relatedModel = TableRegistry::get($lookupModel, ['className' => $lookupPlugin . '\Model\Table\\' . $lookupModel . 'Table']);
+                    $relatedModel = TableRegistry::getTableLocator()->get($lookupModel, ['className' => $lookupPlugin . '\Model\Table\\' . $lookupModel . 'Table']);
                 }
 
                 if ($mappingModel == 'Student.Extracurriculars' && $lookupModel == 'Users') {
@@ -1780,10 +1980,10 @@ class ImportBehavior extends Behavior
 
                     if ($registryAlias == '.InstitutionSubjects' && $mappingModel == 'Institution.StudentAbsencesPeriodDetails'){
                         $registryAlias = 'Institution.InstitutionSubjects';
-                        $excelLookupModel = TableRegistry::get($registryAlias);
+                        $excelLookupModel = TableRegistry::getTableLocator()->get($registryAlias);
                         $this->directTables[$registryAlias] = ['excelLookupModel' => $excelLookupModel];
                     }else{
-                        $excelLookupModel = TableRegistry::get($registryAlias);
+                        $excelLookupModel = TableRegistry::getTableLocator()->get($registryAlias);
                         $this->directTables[$registryAlias] = ['excelLookupModel' => $excelLookupModel];
                     }
 

@@ -3,8 +3,9 @@ namespace Staff\Model\Table;
 
 use ArrayObject;
 
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Staff\Model\Table\TrainingNeedsAppTable;
+use Cake\Datasource\ConnectionManager;
 
 class TrainingNeedsTable extends TrainingNeedsAppTable
 {
@@ -21,7 +22,19 @@ class TrainingNeedsTable extends TrainingNeedsAppTable
         ]);
     }
 
-    public function afterAction(Event $event, ArrayObject $extra)
+    public function beforeAction(EventInterface $event, ArrayObject $extra) {
+        $connection = ConnectionManager::get('default');
+        $connection->execute('SET foreign_key_checks = 0');
+        $session = $this->request->getSession();
+        $queryString = $this->getQueryString();
+        $data['staff_id'] = $queryString['staff_id'];
+        if(empty($data['staff_id'])){
+            $data['staff_id'] = $session->read('Auth.User.id');
+        }
+        $this->field('staff_id', ['type' => 'hidden', 'value' => $data['staff_id']]);
+    }
+
+    public function afterAction(EventInterface $event, ArrayObject $extra)
     {
         $this->setupTabElements();
         // start pocor-5188
@@ -52,7 +65,7 @@ class TrainingNeedsTable extends TrainingNeedsAppTable
         $this->controller->set('selectedAction', $this->getAlias());
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize = true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize = true)
     {
         switch ($field) {
             case 'type':

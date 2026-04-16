@@ -3,8 +3,8 @@ namespace App\Model\Behavior;
 
 use Exception;
 
-use Cake\I18n\Time;
-use Cake\Event\Event;
+use Cake\I18n\FrozenTime;
+use Cake\Event\EventInterface;
 use Cake\Log\Log;
 use Cake\ORM\Entity;
 use Cake\ORM\Behavior;
@@ -29,7 +29,7 @@ class TrackDeleteBehavior extends Behavior
         return $events;
     }
 
-    public function beforeDelete(Event $event, Entity $entity)
+    public function beforeDelete(EventInterface $event, Entity $entity)
     {
         $this->trackDelete($entity);
     }
@@ -40,6 +40,14 @@ class TrackDeleteBehavior extends Behavior
             $DeletedRecords = TableRegistry::getTableLocator()->get('DeletedRecords');
             $source = $entity->getSource();
             $entityTable = TableRegistry::getTableLocator()->get($source);
+            if($source == 'Assessment.AssessmentItemResults') { //POCOR-9477 start
+                $oldMarks = $entity->get('_old_marks');
+                $oldOption = $entity->get('_old_grade_option');
+                $entity->marks = $oldMarks;
+                $entity->assessment_grading_option_id = $oldOption;
+                
+            } //POCOR-9477 end
+
             $entityData = $entity->toArray();
             $session = new Session();
             if (is_null($session->read('Auth.User.id'))) {
@@ -81,9 +89,9 @@ class TrackDeleteBehavior extends Behavior
                     'reference_table' => $source,
                     'reference_key' => $referenceKey,
                     'data' => json_encode($entityData),
-                    'deleted_date' => Time::now()->format('Ymd'),
+                    'deleted_date' => FrozenTime::now()->format('Ymd'),
                     'created_user_id' => $userId,
-                    'created' => Time::now()
+                    'created' => FrozenTime::now()
                 ]);
             $statement = $query->execute();
             $statement->closeCursor();

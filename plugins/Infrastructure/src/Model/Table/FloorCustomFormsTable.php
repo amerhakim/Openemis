@@ -4,19 +4,20 @@ namespace Infrastructure\Model\Table;
 use ArrayObject;
 use CustomField\Model\Table\CustomFormsTable;
 use Cake\Http\ServerRequest;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 
 class FloorCustomFormsTable extends CustomFormsTable
 {
     public function initialize(array $config): void
     {
-        /*$config['extra'] = [
+        // POCOR-9344 restored
+        $config['extra'] = [
             'fieldClass' => [
                 'className' => 'Infrastructure.FloorCustomFields',
                 'joinTable' => 'infrastructure_custom_forms_fields',
                 'foreignKey' => 'infrastructure_custom_form_id',
                 'targetForeignKey' => 'infrastructure_custom_field_id',
-                'through' => 'Infrastructure.InfrastructureCustomFormsFields',
+                'through' => 'Infrastructure.FloorCustomFormsFields',
                 'dependent' => true
             ],
             'filterClass' => [
@@ -27,7 +28,7 @@ class FloorCustomFormsTable extends CustomFormsTable
                 'through' => 'Infrastructure.FloorCustomFormsFilters',
                 'dependent' => true
             ]
-        ];*/
+        ];
 
         $this->belongsToMany('FloorCustomFields', [
             'className' => 'Infrastructure.FloorCustomFields',
@@ -43,7 +44,7 @@ class FloorCustomFormsTable extends CustomFormsTable
         $this->setDeleteStrategy('restrict');
     }
 
-    public function onUpdateFieldCustomModuleId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldCustomModuleId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         $selectedModule = !is_null($request->getQuery('module')) ? $request->getQuery('module') : '';
         $module = $this->CustomModules

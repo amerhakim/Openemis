@@ -5,7 +5,7 @@ use ArrayObject;
 use Cake\ORM\Table;
 use Cake\ORM\Entity;
 use Cake\ORM\Behavior;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Log\Log;
 
 // use ControllerAction\Model\Traits\EventTrait;
@@ -30,7 +30,7 @@ class HideButtonBehavior extends Behavior
         return $events;
     }
 
-    public function addEditBeforeAction(Event $event)
+    public function addEditBeforeAction(EventInterface $event)
     {
         // button already hidden, user access from url
         $model = $this->_table;
@@ -44,7 +44,7 @@ class HideButtonBehavior extends Behavior
         $model->controller->redirect($url);
     }
 
-    public function onUpdateToolbarButtons(Event $event, ArrayObject $buttons, ArrayObject $toolbarButtons, array $attr, $action, $isFromModel)
+    public function onUpdateToolbarButtons(EventInterface $event, ArrayObject $buttons, ArrayObject $toolbarButtons, array $attr, $action, $isFromModel)
     {
         if (isset($toolbarButtons['add'])) {
             $toolbarButtons->offsetUnset('add');
@@ -59,9 +59,14 @@ class HideButtonBehavior extends Behavior
         }
     }
 
-    public function onUpdateActionButtons(Event $event, Entity $entity, array $buttons)
+    public function onUpdateActionButtons(EventInterface $event, Entity $entity, array $buttons)
     {
+        //Log::debug('[TEMP-LOG] HideButtonBehavior::onUpdateActionButtons START');
+        //Log::debug('[TEMP-LOG] HideButtonBehavior incoming buttons count: ' . count($buttons) . ', keys: ' . implode(', ', array_keys($buttons)));
+
         $buttons = $this->_table->onUpdateActionButtons($event, $entity, $buttons);
+
+        //Log::debug('[TEMP-LOG] HideButtonBehavior after table call, buttons count: ' . count($buttons) . ', keys: ' . implode(', ', array_keys($buttons)));
 
         if (isset($buttons['edit'])) {
             unset($buttons['edit']);
@@ -70,6 +75,9 @@ class HideButtonBehavior extends Behavior
         if (isset($buttons['remove'])) {
             unset($buttons['remove']);
         }
+
+        //Log::debug('[TEMP-LOG] HideButtonBehavior FINAL buttons count: ' . count($buttons) . ', keys: ' . implode(', ', array_keys($buttons)));
+        //Log::debug('[TEMP-LOG] HideButtonBehavior::onUpdateActionButtons END');
 
         return $buttons;
     }

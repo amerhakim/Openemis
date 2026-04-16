@@ -4,7 +4,7 @@ namespace System\Controller;
 use ArrayObject;
 use Cake\ORM\Query;
 use Cake\ORM\Table;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Utility\Inflector;
 use System\Controller\AppController;
 use Cake\Http\ServerRequest;
@@ -15,7 +15,7 @@ class SystemsController extends AppController
 		parent::initialize();
     }
 
-    public function beforeFilter(Event|\Cake\Event\EventInterface $event) {
+    public function beforeFilter(EventInterface $event) {
 		$request = $this->request;
     	parent::beforeFilter($event);
 
@@ -36,4 +36,7 @@ class SystemsController extends AppController
     public function Updates() { $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'System.SystemUpdates']); }
     public function StaffPolicies() { $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'System.LeavePolicies']); }    // POCOR-8128 end
     public function StaffEntitlements() { $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'System.LeaveEntitlements']); }    // POCOR-8128 end
+
+    public function SystemNotices() { $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'System.Notices']); }
+
 }

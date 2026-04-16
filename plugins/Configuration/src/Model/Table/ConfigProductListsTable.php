@@ -2,14 +2,15 @@
 namespace Configuration\Model\Table;
 
 use App\Model\Table\ControllerActionTable;
-use Cake\Event\Event;
-use Cake\Network\Request;
-use Cake\Validation\Validator;
-use Cake\Network\Session;
+use Cake\Event\EventInterface;
 use Cake\ORM\Entity;
+use Cake\Routing\Router;
 use Cake\Filesystem\Folder;
 use Cake\Filesystem\File;
 use ArrayObject;
+use Cake\Http\ServerRequest;
+use Cake\Validation\Validator;
+use Cake\Http\Session;
 
 class ConfigProductListsTable extends ControllerActionTable
 {
@@ -68,60 +69,62 @@ class ConfigProductListsTable extends ControllerActionTable
         return sprintf($defaultImgMsg, __($photoMessage), $formatSupported);
     }
 
-    public function beforeAction(Event $event, ArrayObject $extra)
+    public function beforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('name');
         $this->field('url', ['type' => 'string']);
         $this->field('file_name', ['visible' => false]);
     }
 
-    public function indexBeforeAction(Event $event, ArrayObject $extra)
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->fields['file_content']['visible'] = false;
 
         // Start POCOR-5188
-		$is_manual_exist = $this->getManualUrl('Administration','Product Lists','System Configurations');       
-		if(!empty($is_manual_exist)){
-			$btnAttr = [
-				'class' => 'btn btn-xs btn-default icon-big',
-				'data-toggle' => 'tooltip',
-				'data-placement' => 'bottom',
-				'escape' => false,
-				'target'=>'_blank'
-			];
+        $is_manual_exist = $this->getManualUrl('Administration','Product Lists','System Configurations');       
+        if(!empty($is_manual_exist)){
+            $btnAttr = [
+                'class' => 'btn btn-xs btn-default icon-big',
+                'data-toggle' => 'tooltip',
+                'data-placement' => 'bottom',
+                'escape' => false,
+                'target'=>'_blank'
+            ];
 
-			$helpBtn['url'] = $is_manual_exist['url'];
-			$helpBtn['type'] = 'button';
-			$helpBtn['label'] = '<i class="fa fa-question-circle"></i>';
-			$helpBtn['attr'] = $btnAttr;
-			$helpBtn['attr']['title'] = __('Help');
-			$extra['toolbarButtons']['help'] = $helpBtn;
-		}
-		// End POCOR-5188
+            $helpBtn['url'] = $is_manual_exist['url'];
+            $helpBtn['type'] = 'button';
+            $helpBtn['label'] = '<i class="fa fa-question-circle"></i>';
+            $helpBtn['attr'] = $btnAttr;
+            $helpBtn['attr']['title'] = __('Help');
+            $extra['toolbarButtons']['help'] = $helpBtn;
+        }
+        // End POCOR-5188
     }
 
-    public function addBeforeAction(Event $event, ArrayObject $extra)
+    public function addBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('file_content', ['type' => 'image', 'defaultWidth' => 95]);
     }
 
-    public function viewAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function viewAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         $this->field('file_content', ['type' => 'image']);
     }
 
-    public function editAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function editAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         $this->field('file_content', ['type' => 'image']);
     }
 
-    public function afterSave(Event $event, Entity $entity, ArrayObject $options)
+    public function afterSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
-        $session = new Session();
-        $session->delete('ConfigProductLists.list');
+        $request = Router::getRequest();
+        if ($request !== null) {
+            $request->getSession()->delete('ConfigProductLists.list');
+        }
     }
 
-    public function afterDelete(Event $event, Entity $entity, ArrayObject $options)
+    public function afterDelete(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         if (!empty($entity->file_name)) {
             $imagePath = WWW_ROOT . 'img' . DS . 'product_list_logo' . DS . $entity->file_name;
@@ -129,7 +132,9 @@ class ConfigProductListsTable extends ControllerActionTable
             $image->delete();
         }
 
-        $session = new Session();
-        $session->delete('ConfigProductLists.list');
+        $request = Router::getRequest();
+        if ($request !== null) {
+            $request->getSession()->delete('ConfigProductLists.list');
+        }
     }
 }

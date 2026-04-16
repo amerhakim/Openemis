@@ -10,7 +10,7 @@ use Cake\ORM\Query;
 use Cake\ORM\Entity;
 use Cake\ORM\TableRegistry;
 use Cake\ORM\ResultSet;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\I18n\Time;
 use Cake\I18n\Date;//POCOR-6841
 use Cake\Log\Log;
@@ -112,7 +112,7 @@ class ReportCardStatusesTable extends ControllerActionTable
         return $events;
     }
 
-    public function onUpdateActionButtons(Event $event, Entity $entity, array $buttons)
+    public function onUpdateActionButtons(EventInterface $event, Entity $entity, array $buttons)
     {
         $buttons = parent::onUpdateActionButtons($event, $entity, $buttons);
 
@@ -225,7 +225,7 @@ class ReportCardStatusesTable extends ControllerActionTable
         return $buttons;
     }
 
-    public function dddbeforeAction(Event $event, ArrayObject $extra)
+    public function dddbeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('openemis_no', ['sort' => ['field' => 'Users.openemis_no']]);
         $this->field('student_id', ['type' => 'integer']);
@@ -241,7 +241,8 @@ class ReportCardStatusesTable extends ControllerActionTable
         $this->fields['student_status_id']['visible'] = false;
     }
 
-    public function indexBeforeAction(Event $event, ArrayObject $extra)
+
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('openemis_no', ['sort' => ['field' => 'Users.openemis_no']]);
         $this->field('student_name', ['type' => 'integer','sort' => ['field' => 'Users.first_name']]);
@@ -251,7 +252,8 @@ class ReportCardStatusesTable extends ControllerActionTable
         $this->field('status', ['sort' => ['field' => 'report_card_status']]);
         $this->field('started_on');
         $this->field('completed_on');
-        $this->field('email_status');
+        //$this->field('email_status');
+        $this->field('pdf_file_size'); //POCOR-9521
         $this->fields['next_institution_class_id']['visible'] = false;
         $this->fields['academic_period_id']['visible'] = false;
         $this->fields['student_status_id']['visible'] = false;
@@ -266,9 +268,16 @@ class ReportCardStatusesTable extends ControllerActionTable
             ])
             ->first();
         $timeZone = $ConfigItem->zonevalue;
+        // POCOR-9336 start
         if (empty($timeZone)) {
             $this->Alert->warning('ReportCardStatuses.timezone');
+            $timeZone = 'GMT';
         }
+        try {
+            $dateTimeZone = new \DateTimeZone($timeZone);
+        } catch (\Exception $e) {
+            $timeZone = 'GMT';
+        } // POCOR-9336 start
         //POCOR-7581 end
         date_default_timezone_set($timeZone);//POCOR-7067 Ends
         //Start:POCOR-6785 need to convert this custom query to cake query
@@ -285,6 +294,7 @@ class ReportCardStatusesTable extends ControllerActionTable
             $now = new DateTime();
             $currentDateTime = $now->format('Y-m-d H:i:s');
             $c_timestap = strtotime($currentDateTime);
+
             $modifiedDate = $entity->modified->timezone($timeZone)->format('Y-m-d H:i:s');
             //POCOR-6841 starts
             if ($entity->status == 2) {
@@ -346,7 +356,7 @@ class ReportCardStatusesTable extends ControllerActionTable
             ->toArray();
     }
 
-    public function indexBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function indexBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
         $institutionId = $this->getInstitutionID();
         $Classes = $this->InstitutionClasses;
@@ -409,15 +419,32 @@ class ReportCardStatusesTable extends ControllerActionTable
 
         $classOptions = ['-1' => '-- ' . __('Select Class') . ' --'] + $classOptions;
         $this->controller->set(compact('classOptions', 'selectedClass'));
-        $where[$this->aliasField('institution_class_id')] = $selectedClass;
+        //POCOR-9592[START]
+        // When "All Classes" is selected, filter by IN (class ids); do not use institution_class_id = 'all' (invalid for integer column, can cause redirect/error)
+        if ($selectedClass === 'all') {
+            $allClassIds = array_keys(array_diff_key($classOptions, ['-1' => 1, 'all' => 1]));
+            $allClassIds = array_filter($allClassIds, 'is_numeric');
+            if (!empty($allClassIds)) {
+                $where[$this->aliasField('institution_class_id') . ' IN'] = $allClassIds;
+            } else {
+                $where[$this->aliasField('institution_class_id')] = -1; // no classes, show nothing
+            }
+        } else {
+            $where[$this->aliasField('institution_class_id')] = $selectedClass;
+        }
+        //POCOR-9592[END]
         $where[$this->aliasField('institution_id')] = $institutionId; //POCOR-6817
-        $where[$this->aliasField('student_status_id NOT IN')] = 3; //POCOR-6817
         //POCOR-7212 starts
         if (!empty($educationGradeByReportCardId)) {
             $where[$this->aliasField('education_grade_id')] = $educationGradeByReportCardId;
         }//POCOR-7212 ends
         //End
-        $UsersTable = TableRegistry::get('Security.Users');
+        $UsersTable = TableRegistry::getTableLocator()->get('Security.Users');
+        // POCOR-9569: Start
+        $StudentStatuses = $this->StudentStatuses;
+        $where[$StudentStatuses->aliasField('code NOT IN ')] = ['TRANSFERRED','WITHDRAWN'];
+        $query->contain('StudentStatuses')->where($where);
+        // POCOR-9569: End
         $query
             ->select([
                 'institution_class_id' => $this->aliasField('institution_class_id'),
@@ -430,7 +457,7 @@ class ReportCardStatusesTable extends ControllerActionTable
                     "  ",
                     $UsersTable->aliasfield('last_name') => 'literal']),
                 'openemis_no' => $UsersTable->aliasField('openemis_no'),
-                'report_card_status' => $this->StudentsReportCards->aliasField('status'),
+                'report_card_status' => $this->StudentsReportCards->aliasField('status'), //POCOR-9411
                 'report_card_started_on' => $this->StudentsReportCards->aliasField('started_on'),
                 'report_card_completed_on' => $this->StudentsReportCards->aliasField('completed_on'),
                 'email_status_id' => $this->ReportCardEmailProcesses->aliasField('status'),
@@ -466,7 +493,17 @@ class ReportCardStatusesTable extends ControllerActionTable
                     //$this->ReportCardEmailProcesses->aliasField('institution_class_id = ') . $this->aliasField('institution_class_id'),//POCOR-8508
                     $this->ReportCardEmailProcesses->aliasField('report_card_id = ') . $selectedReportCard
                 ]
-            )
+            )//POCOR-9228[START]
+            ->leftJoin([$this->ReportCardProcesses->getAlias() => $this->ReportCardProcesses->getTable()],
+                [
+                    $this->ReportCardProcesses->aliasField('student_id = ') . $this->aliasField('student_id'),
+                    $this->ReportCardProcesses->aliasField('institution_id = ') . $this->aliasField('institution_id'),
+                    $this->ReportCardProcesses->aliasField('academic_period_id = ') . $this->aliasField('academic_period_id'),
+                    $this->ReportCardProcesses->aliasField('education_grade_id = ') . $this->aliasField('education_grade_id'),
+                    //$this->ReportCardProcesses->aliasField('institution_class_id = ') . $this->aliasField('institution_class_id'),//POCOR-8508
+                    $this->ReportCardProcesses->aliasField('report_card_id = ') . $selectedReportCard
+                ]
+            )//POCOR-9228[END]
             ->where($where)
             ->all();
 
@@ -495,7 +532,7 @@ class ReportCardStatusesTable extends ControllerActionTable
         }
     }
 
-    public function indexAfterAction(Event $event, Query $query, ResultSet $data, ArrayObject $extra)
+    public function indexAfterAction(EventInterface $event, Query $query, ResultSet $data, ArrayObject $extra)
     {
         $reportCardId = $this->request->getQuery('report_card_id');
         $classId = $this->request->getQuery('class_id');
@@ -518,12 +555,21 @@ class ReportCardStatusesTable extends ControllerActionTable
                     $dataCount = count($data);//POCOR-8300
                     // count statuses to determine which buttons are shown
                     foreach ($data as $student) {
-                        if ($student->has('report_card_status')) {
-                            if ($student->report_card_status == self::GENERATED) {
-                                $generatedCount += 1;
-                            } else if ($student->report_card_status == self::PUBLISHED) {
-                                $publishedCount += 1;
-                            }
+                        // POCOR-9537 recheck the status
+                        $conditions = [
+                            'report_card_id IS' => $student->report_card_id,
+                            'student_id' => $student->student_id,
+                            'institution_id IS' => $this->getInstitutionID(),
+                            'academic_period_id IS' => $student->academic_period_id,
+                            'education_grade_id IS' => $student->education_grade_id,
+                        ];
+                        $finalStatus = $this->determineReportCardStatus($conditions);
+
+                        if ($finalStatus == self::GENERATED) {
+                            $generatedCount += 1;
+                        } else if ($finalStatus == self::PUBLISHED) {
+                            $generatedCount += 1;
+                            $publishedCount += 1;
                         }
                     }
 
@@ -540,14 +586,14 @@ class ReportCardStatusesTable extends ControllerActionTable
                         'report_card_id' => $reportCardId
                     ];
 
-                    $SecurityFunctions = TableRegistry::get('Security.SecurityFunctions');
+                    $SecurityFunctions = TableRegistry::getTableLocator()->get('Security.SecurityFunctions');
                     $SecurityFunctionsAllExcelData = $SecurityFunctions
                         ->find()
                         ->where([
                             $SecurityFunctions->aliasField('name') => 'Download All Excel'])
                         ->first();
 
-                    $SecurityRoleFunctionsTable = TableRegistry::get('Security.SecurityRoleFunctions');
+                    $SecurityRoleFunctionsTable = TableRegistry::getTableLocator()->get('Security.SecurityRoleFunctions');
                     $SecurityRoleFunctionsTableAllExcelData = $SecurityRoleFunctionsTable
                         ->find()
                         ->where([
@@ -557,14 +603,14 @@ class ReportCardStatusesTable extends ControllerActionTable
                         ])
                         ->count();
 
-                    $SecurityFunctions = TableRegistry::get('Security.SecurityFunctions');
+                    $SecurityFunctions = TableRegistry::getTableLocator()->get('Security.SecurityFunctions');
                     $SecurityFunctionsAllPdfData = $SecurityFunctions
                         ->find()
                         ->where([
                             $SecurityFunctions->aliasField('name') => 'Download All Pdf'])
                         ->first();
 
-                    $SecurityRoleFunctionsTable = TableRegistry::get('Security.SecurityRoleFunctions');
+                    $SecurityRoleFunctionsTable = TableRegistry::getTableLocator()->get('Security.SecurityRoleFunctions');
                     $SecurityRoleFunctionsTableAllPdfData = $SecurityRoleFunctionsTable
                         ->find()
                         ->where([
@@ -573,14 +619,14 @@ class ReportCardStatusesTable extends ControllerActionTable
                         ])
                         ->count();
 
-                    $SecurityFunctions = TableRegistry::get('Security.SecurityFunctions');
+                    $SecurityFunctions = TableRegistry::getTableLocator()->get('Security.SecurityFunctions');
                     $SecurityFunctionsGenerateAllData = $SecurityFunctions
                         ->find()
                         ->where([
                             $SecurityFunctions->aliasField('name') => 'Generate All'])
                         ->first();
 
-                    $SecurityRoleFunctionsTable = TableRegistry::get('Security.SecurityRoleFunctions');
+                    $SecurityRoleFunctionsTable = TableRegistry::getTableLocator()->get('Security.SecurityRoleFunctions');
                     $SecurityRoleFunctionsTableGenerateAllData = $SecurityRoleFunctionsTable
                         ->find()
                         ->where([
@@ -603,7 +649,9 @@ class ReportCardStatusesTable extends ControllerActionTable
                         ])
                         ->count();
 
-                        if (($dataCount == $generatedCount) && ($generatedCount > 0 || $publishedCount > 0)) { //POCOR-8300
+                        if (
+                            // ($dataCount == $generatedCount) &&
+                            ($generatedCount > 0 || $publishedCount > 0)) { //POCOR-9537
                         if ($this->AccessControl->isAdmin()) {
                             $downloadButtonPdf['url'] = $this->setQueryString($this->url('mergeAnddownloadAllPdf'), $params);
                             $downloadButtonPdf['type'] = 'button';
@@ -765,13 +813,21 @@ class ReportCardStatusesTable extends ControllerActionTable
                     $publishedCount = 0;
                     $dataCount = count($data);//POCOR-8300
                     // count statuses to determine which buttons are shown
+                    // POCOR-9537 recheck the status
                     foreach ($data as $student) {
-                        if ($student->has('report_card_status')) {
-                            if ($student->report_card_status == self::GENERATED) {
-                                $generatedCount += 1;
-                            } else if ($student->report_card_status == self::PUBLISHED) {
-                                $publishedCount += 1;
-                            }
+                        $conditions = [
+                            'report_card_id IS' => $student->report_card_id,
+                            'student_id' => $student->student_id,
+                            'institution_id IS' => $this->getInstitutionID(),
+                            'academic_period_id IS' => $student->academic_period_id,
+                            'education_grade_id IS' => $student->education_grade_id,
+                        ];
+                        $finalStatus = $this->determineReportCardStatus($conditions);
+
+                        if ($finalStatus == self::GENERATED) {
+                            $generatedCount += 1;
+                        } else if ($finalStatus == self::PUBLISHED) {
+                            $publishedCount += 1;
                         }
                     }
 
@@ -796,7 +852,7 @@ class ReportCardStatusesTable extends ControllerActionTable
                             $SecurityFunctions->aliasField('name') => 'Download All Excel'])
                         ->first();
 
-                    $SecurityRoleFunctionsTable = TableRegistry::get('Security.SecurityRoleFunctions');
+                    $SecurityRoleFunctionsTable = TableRegistry::getTableLocator()->get('Security.SecurityRoleFunctions');
                     $SecurityRoleFunctionsTableAllExcelData = $SecurityRoleFunctionsTable
                         ->find()
                         ->where([
@@ -806,14 +862,14 @@ class ReportCardStatusesTable extends ControllerActionTable
                         ])
                         ->count();//POCOR-7131
 
-                    $SecurityFunctions = TableRegistry::get('Security.SecurityFunctions');
+                    $SecurityFunctions = TableRegistry::getTableLocator()->get('Security.SecurityFunctions');
                     $SecurityFunctionsAllPdfData = $SecurityFunctions
                         ->find()
                         ->where([
                             $SecurityFunctions->aliasField('name') => 'Download All Pdf'])
                         ->first();
 
-                    $SecurityRoleFunctionsTable = TableRegistry::get('Security.SecurityRoleFunctions');
+                    $SecurityRoleFunctionsTable = TableRegistry::getTableLocator()->get('Security.SecurityRoleFunctions');
                     $SecurityRoleFunctionsTableAllPdfData = $SecurityRoleFunctionsTable
                         ->find()
                         ->where([
@@ -822,14 +878,14 @@ class ReportCardStatusesTable extends ControllerActionTable
                             $SecurityRoleFunctionsTable->aliasField('security_role_id IN') => $securityRoleIds])//POCOR-7131
                         ->count();//POCOR-7131
 
-                    $SecurityFunctions = TableRegistry::get('Security.SecurityFunctions');
+                    $SecurityFunctions = TableRegistry::getTableLocator()->get('Security.SecurityFunctions');
                     $SecurityFunctionsGenerateAllData = $SecurityFunctions
                         ->find()
                         ->where([
                             $SecurityFunctions->aliasField('name') => 'Generate All'])
                         ->first();
 
-                    $SecurityRoleFunctionsTable = TableRegistry::get('Security.SecurityRoleFunctions');
+                    $SecurityRoleFunctionsTable = TableRegistry::getTableLocator()->get('Security.SecurityRoleFunctions');
                     $SecurityRoleFunctionsTableGenerateAllData = $SecurityRoleFunctionsTable
                         ->find()
                         ->where([
@@ -1008,7 +1064,7 @@ class ReportCardStatusesTable extends ControllerActionTable
 
     // Start POCOR-7320
 
-    public function mergeAnddownloadAllPdf(Event $event, ArrayObject $extra)
+    public function mergeAnddownloadAllPdf(EventInterface $event, ArrayObject $extra)
     {
         // ini_set('max_execution_time', '1500');
         $params = $this->getQueryString();
@@ -1038,9 +1094,47 @@ class ReportCardStatusesTable extends ControllerActionTable
             foreach ($files as $file) {
                 $filename = 'ReportCards' . '_' . date('Ymd') . '_' . $counter . '.pdf';
                 $filepath = $path . $filename;
-                file_put_contents($filepath, $this->getFile($file->file_content_pdf));
+                $pdfBinary = null;
+                try {
+                    $pdfBinary = $this->getFile($file->file_content_pdf);
+                } catch (\Throwable $e) {
+                    Log::error(sprintf(
+                        'PDF decode failed for report_card_id=%s: %s',
+                        $file->id ?? 'unknown',
+                        $e->getMessage()
+                    ));
+                    continue; // skip this PDF, do NOT break the whole download
+                }
+
+
+// --- PDF sanity checks ---
+                if (empty($pdfBinary) || strlen($pdfBinary) < 100) {
+                    // skip broken/empty PDF
+                    try {
+                        $this->StudentsReportCards->updateAll(
+                            ['file_content_pdf' => null],
+                            ['id' => $file->id]
+                        );
+                    } catch (\Throwable $dbEx) {
+                        Log::error(sprintf(
+                            'Failed to clear PDF blob for report_card_id=%s: %s',
+                            $file->id ?? 'unknown',
+                            $dbEx->getMessage()
+                        ));
+                    }
+                    continue;
+                }
+
+//                if (strncmp($pdfBinary, '%PDF', 4) !== 0) {
+//                    // not a valid PDF header
+//                    continue;
+//                }
+// -------------------------
+
+                file_put_contents($filepath, $pdfBinary);
                 $filePaths[] = $path . $filename;
-                $counter++;
+                $counter++;  // POCOR-9537: Increment counter to ensure unique filenames
+
             }
             if (!empty($filePaths)) {
                 $this->mergePDFFiles($filePaths);
@@ -1054,83 +1148,110 @@ class ReportCardStatusesTable extends ControllerActionTable
     }
 
 
-    private function mergePDFFiles(Array $filenames, $outFile = '', $title = '', $author = '', $subject = '')
-    {
-        // POCOR-9221 start
-        $tmpdf = new \Mpdf\Mpdf(['mode' => 'utf-8']); //POCOR-8961
-        $width = 297;
+    private function mergePDFFiles(
+        Array $filenames,
+              $outFile = '',
+              $title = '',
+              $author = '',
+              $subject = ''
+    ) {
+        // Detect base page size from first valid PDF
+        $width  = 297;
         $height = 210;
-        if ($filenames) {
-            if (isset($filenames[0])) {
-                $curFile = $filenames[0];
-                if (file_exists($curFile)) {
-                    $tmpdf->SetSourceFile($curFile);
-                    $tplId = $tmpdf->ImportPage(1);
-                    $wh = $tmpdf->getTemplateSize($tplId);
-                    $orientation = trim($wh['orientation']) ?? 'L';
-                    $width = $wh['width'] ?? 297;
-                    $height = $wh['height'] ?? 210;
-                }
+
+        try {
+            $probe = new \Mpdf\Mpdf(['mode' => 'utf-8']);
+            if (!empty($filenames[0]) && file_exists($filenames[0])) {
+                $probe->SetSourceFile($filenames[0]);
+                $tplId = $probe->ImportPage(1);
+                $wh = $probe->getTemplateSize($tplId);
+                $width  = $wh['width']  ?? 297;
+                $height = $wh['height'] ?? 210;
             }
+        } catch (\Throwable $e) {
+            Log::warning('PDF probe failed, using default size: ' . $e->getMessage());
         }
-        $mpdf = new \Mpdf\Mpdf(['mode' => 'utf-8',
-            'format' => [$width,$height],
-//            'margin_left' => 40,
-//            'margin_right' => 10,
-//            'margin_top' => 30,
-//            'margin_bottom' => 30,
-        ]); //POCOR-8961
+
+        $mpdf = new \Mpdf\Mpdf([
+            'mode'   => 'utf-8',
+            'format' => [$width, $height],
+        ]);
+
         $mpdf->SetTitle($title);
         $mpdf->SetAuthor($author);
         $mpdf->SetSubject($subject);
-        $mpdf->autoScriptToLang = true; //POCOR-7264
-        $mpdf->autoLangToFont = true; //POCOR-7264
-        // POCOR-9221 end
+        $mpdf->autoScriptToLang = true;
+        $mpdf->autoLangToFont   = true;
 
-        if ($filenames) {
-            $filesTotal = sizeof($filenames);
-            // $mpdf->SetImportUse();
+        $mergedCount = 0;
 
-            for ($i = 0; $i < count($filenames); $i++) {
-                $curFile = $filenames[$i];
-                if (file_exists($curFile)) {
-                    $pageCount = $mpdf->SetSourceFile($curFile);
-
-                    for ($p = 1; $p <= $pageCount; $p++) {
-                        $tplId = $mpdf->ImportPage($p);
-                        // POCOR-9221 start
-                        $tplSize = $mpdf->getTemplateSize($tplId);
-//                        Log::debug(print_r($tplSize, true));
-                        // Determine orientation based on width vs. height
-                        if(isset($tplSize['orientation'])) {
-                            $orientation = $tplSize['orientation'];
-                        } else {
-                            $orientation = ($tplSize['w'] > $tplSize['h']) ? 'L' : 'P';
-                        }
-                        // Add a page with the original size and orientation
-                        $mpdf->AddPage($orientation, '', '', '', '', $tplSize['width'], $tplSize['height']);
-                        // POCOR-9221 end
-                        // Always use the template ID
-                        $mpdf->UseTemplate($tplId);
-                    }
-                }
+        foreach ($filenames as $curFile) {
+            if (!file_exists($curFile)) {
+                Log::warning("PDF missing, skipped: $curFile");
+                continue;
             }
-            foreach ($filenames as $filepath) {
-                unlink($filepath);
+
+            try {
+                $pageCount = $mpdf->SetSourceFile($curFile);
+
+                for ($p = 1; $p <= $pageCount; $p++) {
+                    $tplId = $mpdf->ImportPage($p);
+                    $tplSize = $mpdf->getTemplateSize($tplId);
+
+                    $orientation = $tplSize['orientation']
+                        ?? (($tplSize['width'] > $tplSize['height']) ? 'L' : 'P');
+
+                    $mpdf->AddPage(
+                        $orientation,
+                        '',
+                        '',
+                        '',
+                        '',
+                        $tplSize['width'],
+                        $tplSize['height']
+                    );
+
+                    $mpdf->UseTemplate($tplId);
+                }
+
+                $mergedCount++;
+
+            } catch (\Throwable $e) {
+                Log::warning(
+                    sprintf(
+                        'Skipping broken PDF (%s): %s',
+                        basename($curFile),
+                        $e->getMessage()
+                    )
+                );
+                continue;
             }
         }
 
-        $mpdf->Output('mergedPDFReport.pdf', "D");
+        // Cleanup temp files
+        foreach ($filenames as $filepath) {
+            @unlink($filepath);
+        }
+
+        if ($mergedCount === 0) {
+            throw new \RuntimeException('No valid PDFs to merge');
+        }
+
+        $mpdf->Output(
+            $outFile ?: 'mergedPDFReport.pdf',
+            'D'
+        );
     }
 
+
     // End POCOR-7320
-    public function getSearchableFields(Event $event, ArrayObject $searchableFields)
+    public function getSearchableFields(EventInterface $event, ArrayObject $searchableFields)
     {
         $searchableFields[] = 'student_id';
         $searchableFields[] = 'openemis_no';
     }
 
-    public function viewBeforeAction(Event $event, ArrayObject $extra)
+    public function viewBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('academic_period_id');
         $this->field('institution_class_id', ['visible' => true]);
@@ -1142,17 +1263,18 @@ class ReportCardStatusesTable extends ControllerActionTable
         $this->field('status', ['sort' => ['field' => 'report_card_status']]);
         $this->field('started_on');
         $this->field('completed_on');
-        $this->field('email_status');
+        //$this->field('email_status');
+        $this->field('pdf_file_size'); //POCOR-9521
         $this->fields['next_institution_class_id']['visible'] = false;
         $this->fields['student_status_id']['visible'] = false;
         $this->setFieldOrder(['academic_period_id', 'institution_class', 'openemis_no', 'student_name', 'report_card', 'status', 'started_on', 'completed_on', 'report_queue', 'email_status']);
     }
 
-    public function viewBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function viewBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
         $params = $this->request->getQuery();
         $reportCardTable = TableRegistry::getTableLocator()->get('ReportCard.ReportCards');
-        $this->institutionClass = TableRegistry::get('Institution.InstitutionClasses');
+        $this->institutionClass = TableRegistry::getTableLocator()->get('Institution.InstitutionClasses');
         //POCOR-7605 start
         $decodeParam = $this->paramsDecode($this->request->getAttribute('params')['pass'][1]);
         $conditions = [];
@@ -1203,7 +1325,7 @@ class ReportCardStatusesTable extends ControllerActionTable
             ->order(['report_card_id' => 'DESC']);
     }
 
-    public function onGetStatus(Event $event, Entity $entity)
+    /*public function onGetStatus(EventInterface $event, Entity $entity)
     {
         if ($entity->has('report_card_status')) {
             $value = $this->statusOptions[$entity->report_card_status];
@@ -1211,16 +1333,79 @@ class ReportCardStatusesTable extends ControllerActionTable
             $value = $this->statusOptions[self::NEW_REPORT];
         }
         return $value;
+    }*/
+
+    //POCOR-9411
+    private function determineReportCardStatus(array $conditions)
+    {
+        $ProcessesTable = TableRegistry::getTableLocator()->get('ReportCard.ReportCardProcesses');
+        $InstitutionTable = TableRegistry::getTableLocator()->get('Institution.InstitutionStudentsReportCards');
+
+        $process = $ProcessesTable->find()
+            ->select(['status'])
+            ->where($conditions)
+            ->enableHydration(false)
+            ->first();
+
+        $institution = $InstitutionTable->find()
+            ->select(['status'])
+            ->where($conditions)
+            ->enableHydration(false)
+            ->first();
+
+        $processStatus = isset($process['status']) ? (int)$process['status'] : null;
+        $institutionStatus = isset($institution['status']) ? (int)$institution['status'] : null;
+
+        // Priority 1: Institution = 4 (Published) → always use
+        if ($institutionStatus === 4) {
+            return 4;
+        }
+
+        // Priority 2: Otherwise → use process status (even if -1)
+        if ($processStatus !== null) {
+            return $processStatus;
+        }
+
+        // Priority 3:  institution status
+        if ($institutionStatus !== null) {
+            return $institutionStatus;
+        }
+
+        return self::NEW_REPORT;
     }
 
-    public function onGetStartedOn(Event $event, Entity $entity)
+    //POCOR-9411
+    public function onGetStatus(EventInterface $event, Entity $entity)
+    {
+        if ($this->action === 'index') {
+            $conditions = [
+                'report_card_id IS'      => $entity->report_card_id,
+                'student_id'          => $entity->student_id,
+                'institution_id IS'      => $this->getInstitutionID(),
+                'academic_period_id IS'  => $entity->academic_period_id,
+                'education_grade_id IS'  => $entity->education_grade_id,
+            ];
+            $finalStatus = $this->determineReportCardStatus($conditions);
+            return $this->statusOptions[$finalStatus] ?? $this->statusOptions[self::NEW_REPORT];
+
+        }else{
+            if ($entity->has('report_card_status')) {
+            $value = $this->statusOptions[$entity->report_card_status];
+            } else {
+                $value = $this->statusOptions[self::NEW_REPORT];
+            }
+            return $value;
+        }
+    }
+
+    public function onGetStartedOn(EventInterface $event, Entity $entity)
     {
         //START: POCOR-6716
         // if ($entity->has('report_card_started_on')) {
         //     $startedOnValue = new Time($entity->report_card_started_on);
         //     $value = $this->formatDateTime($startedOnValue);
         // }
-        $ConfigItemTable = TableRegistry::get('Configuration.ConfigItems');
+        $ConfigItemTable = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $ConfigItem = $ConfigItemTable
             ->find()
             ->select(['zonevalue' => 'ConfigItems.value'])
@@ -1229,6 +1414,11 @@ class ReportCardStatusesTable extends ControllerActionTable
             ])
             ->first();
         $timZone = $ConfigItem->zonevalue;
+        try { // POCOR-9336 start
+            $dateTimeZone = new \DateTimeZone($timZone);
+        } catch (\Exception $e) {
+            $timZone = 'GMT';
+        } // POCOR-9336 end
         $value = '';
         if ($timZone) {//POCOR-7581
             if ($entity->has('report_card_started_on')) {
@@ -1241,14 +1431,14 @@ class ReportCardStatusesTable extends ControllerActionTable
         //END: POCOR-6716
     }
 
-    public function onGetCompletedOn(Event $event, Entity $entity)
+    public function onGetCompletedOn(EventInterface $event, Entity $entity)
     {
         //START: POCOR-6716
         // if ($entity->has('report_card_completed_on')) {
         //     $completedOnValue = new Time($entity->report_card_completed_on);
         //     $value = $this->formatDateTime($completedOnValue);
         // }
-        $ConfigItemTable = TableRegistry::get('Configuration.ConfigItems');
+        $ConfigItemTable = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $ConfigItem = $ConfigItemTable
             ->find()
             ->select(['zonevalue' => 'ConfigItems.value'])
@@ -1271,7 +1461,7 @@ class ReportCardStatusesTable extends ControllerActionTable
         //END: POCOR-6716
     }
 
-    public function onGetReportQueue(Event $event, Entity $entity)
+    public function onGetReportQueue(EventInterface $event, Entity $entity)
     {
         if ($entity->has('report_card_id')) {
             $reportCardId = $entity->report_card_id;
@@ -1297,7 +1487,7 @@ class ReportCardStatusesTable extends ControllerActionTable
         }
     }
 
-    public function onGetOpenemisNo(Event $event, Entity $entity)
+    public function onGetOpenemisNo(EventInterface $event, Entity $entity)
     {
 
         $value = '';
@@ -1308,7 +1498,7 @@ class ReportCardStatusesTable extends ControllerActionTable
     }
 
 
-    public function onGetReportCard(Event $event, Entity $entity)
+    public function onGetReportCard(EventInterface $event, Entity $entity)
     {
         $value = '';
         $params = $this->request->getQuery();
@@ -1328,23 +1518,67 @@ class ReportCardStatusesTable extends ControllerActionTable
         return $value;
     }
 
-    public function onGetEmailStatus(Event $event, Entity $entity)
+    //POCOR-9521
+    public function onGetPdfFileSize(EventInterface $event, Entity $entity)
     {
-        $emailStatuses = $this->ReportCardEmailProcesses->getEmailStatus();
-        $value = '<i class="fa fa-minus"></i>';
+        $institutionId = $this->getInstitutionID();
+        $query = $this->getQueryString();
+        $reportCardId = !empty($entity->report_card_id)
+            ? $entity->report_card_id
+            : ($query['report_card_id'] ?? null);
 
-        if ($entity->has('email_status_id')) {
-            $value = $emailStatuses[$entity->email_status_id];
+        $studentId = !empty($entity->student_id)
+            ? $entity->student_id
+            : ($query['student_id'] ?? null);
 
-            if ($entity->email_status_id == $this->ReportCardEmailProcesses::ERROR && $entity->has('email_error_message')) {
-                $value .= '&nbsp&nbsp;<i class="fa fa-exclamation-circle fa-lg table-tooltip icon-red" data-placement="right" data-toggle="tooltip" data-animation="false" data-container="body" title="" data-html="true" data-original-title="' . $entity->email_error_message . '"></i>';
-            }
+        $academicPeriodId = $this->request->getQuery('academic_period_id');
+
+        $gradeId = !empty($entity->education_grade_id)
+            ? $entity->education_grade_id
+            : ($query['education_grade_id'] ?? null);
+
+        $classId = !empty($entity->institution_class_id)
+            ? $entity->institution_class_id
+            : ($query['institution_class_id'] ?? null);
+
+        $conditions = [
+            'student_id' => $studentId,
+            'academic_period_id' => $academicPeriodId,
+            'institution_id' => $institutionId,
+        ];
+        if (!empty($reportCardId)) {
+            $conditions['report_card_id'] = $reportCardId;
         }
 
-        return $value;
+        if (!empty($gradeId)) {
+            $conditions['education_grade_id'] = $gradeId;
+        }
+
+        if (!empty($classId)) {
+            $conditions['institution_class_id'] = $classId;
+        }
+        $table = TableRegistry::getTableLocator()
+            ->get('Institution.InstitutionStudentsReportCards');
+
+        $record = $table->find()
+            ->select([
+                'pdf_size' => 'LENGTH(file_content_pdf)'
+            ])
+            ->where($conditions)
+            ->enableHydration(false)
+            ->first();
+        if (!$record || empty($record['pdf_size'])) {
+            return '';
+        }
+        $bytes = (int) $record['pdf_size'];
+
+        if ($bytes >= 1048576) { // 1 MB
+            return round($bytes / 1048576, 2) . ' MB';
+        }
+        return round($bytes / 1024, 2) . ' KB';
     }
 
-    public function generate(Event $event, ArrayObject $extra)
+    public function generate(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
 
@@ -1372,7 +1606,7 @@ class ReportCardStatusesTable extends ControllerActionTable
         return $this->controller->redirect($this->url('index'));
     }
 
-    public function generateAll(Event $event, ArrayObject $extra)
+    public function generateAll(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
         $hasTemplate = $this->ReportCards->checkIfHasTemplate($params['report_card_id']);
@@ -1426,7 +1660,7 @@ class ReportCardStatusesTable extends ControllerActionTable
     }
 
     //POCOR-7321 start
-    public function viewPDF(Event $event, ArrayObject $extra)
+    public function viewPDF(EventInterface $event, ArrayObject $extra)
     {
 
         $params = $this->getQueryString();
@@ -1470,7 +1704,7 @@ class ReportCardStatusesTable extends ControllerActionTable
     }
 
     //POCOR-7321 ends
-    public function downloadAll(Event $event, ArrayObject $extra)
+    public function downloadAll(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
 
@@ -1530,7 +1764,7 @@ class ReportCardStatusesTable extends ControllerActionTable
     /*
      *  Download pdf in bulk
      * */
-    public function downloadAllPdf(Event $event, ArrayObject $extra)
+    public function downloadAllPdf(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
 
@@ -1587,7 +1821,7 @@ class ReportCardStatusesTable extends ControllerActionTable
         }
     }
 
-    public function publish(Event $event, ArrayObject $extra)
+    public function publish(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
         $result = $this->StudentsReportCards->updateAll(['status' => self::PUBLISHED], $params);
@@ -1596,7 +1830,7 @@ class ReportCardStatusesTable extends ControllerActionTable
         return $this->controller->redirect($this->url('index'));
     }
 
-    public function publishAll(Event $event, ArrayObject $extra)
+    public function publishAll(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
 
@@ -1616,7 +1850,7 @@ class ReportCardStatusesTable extends ControllerActionTable
         return $this->controller->redirect($this->url('index'));
     }
 
-    public function unpublish(Event $event, ArrayObject $extra)
+    public function unpublish(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
         $result = $this->StudentsReportCards->updateAll(['status' => self::NEW_REPORT], $params);
@@ -1625,7 +1859,7 @@ class ReportCardStatusesTable extends ControllerActionTable
         return $this->controller->redirect($this->url('index'));
     }
 
-    public function unpublishAll(Event $event, ArrayObject $extra)
+    public function unpublishAll(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
 
@@ -1645,7 +1879,7 @@ class ReportCardStatusesTable extends ControllerActionTable
         return $this->controller->redirect($this->url('index'));
     }
 
-    public function emailPdf(Event $event, ArrayObject $extra)
+    public function emailPdf(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
         $this->addReportCardsToEmailProcesses($params['institution_id'], $params['institution_class_id'], $params['report_card_id'], $params['student_id']);
@@ -1656,7 +1890,7 @@ class ReportCardStatusesTable extends ControllerActionTable
         return $this->controller->redirect($this->url('index'));
     }
 
-    public function emailAllPdf(Event $event, ArrayObject $extra)
+    public function emailAllPdf(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
 
@@ -1693,10 +1927,16 @@ class ReportCardStatusesTable extends ControllerActionTable
         $classStudentsTable = TableRegistry::getTableLocator()->get('Institution.InstitutionClassStudents');
         $where = [];
         $where[$classStudentsTable->aliasField('institution_class_id')] = $institutionClassId;
+
         if (!is_null($studentId)) {
             $where[$classStudentsTable->aliasField('student_id')] = $studentId;
         }
+        // POCOR-9569: filter out students with withdrawn or transferred status
+        $StudentStatuses = TableRegistry::getTableLocator()->get('Student.StudentStatuses');
+        $where[$StudentStatuses->aliasField('code NOT IN ')] = ['TRANSFERRED','WITHDRAWN'];
+        // POCOR-9569 end
         $classStudents = $classStudentsTable->find()
+            ->contain('StudentStatuses')
             ->select([
                 $classStudentsTable->aliasField('student_id'),
                 $classStudentsTable->aliasField('institution_id'),
@@ -1844,7 +2084,7 @@ class ReportCardStatusesTable extends ControllerActionTable
     private function addReportCardsToEmailProcesses($institutionId, $institutionClassId, $reportCardId, $studentId = null)
     {
         //POCOR-7067 Starts
-        $ConfigItems = TableRegistry::get('Configuration.ConfigItems');
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $timeZone = $ConfigItems->value("time_zone");
         date_default_timezone_set($timeZone);//POCOR-7067 Ends
         Log::write('debug', 'Initialize Add All Report Cards ' . $reportCardId . ' for Class ' . $institutionClassId . ' to email processes (' . Time::now() . ')');
@@ -1985,7 +2225,7 @@ class ReportCardStatusesTable extends ControllerActionTable
             $condition['assessment_id'] = $entityAssessment->id;
         }
 
-        $ReportCards = TableRegistry::get('ReportCard.ReportCards');
+        $ReportCards = TableRegistry::getTableLocator()->get('ReportCard.ReportCards');
         $entityReportCards = $ReportCards->get($reportCardId);
 
         $condition['report_card_start_date'] = $entityReportCards->start_date;
@@ -1995,7 +2235,7 @@ class ReportCardStatusesTable extends ControllerActionTable
             && isset($condition['report_card_start_date'])
             && isset($condition['report_card_end_date'])
         ) {
-            $AssessmentPeriods = TableRegistry::get('Assessment.AssessmentPeriods');
+            $AssessmentPeriods = TableRegistry::getTableLocator()->get('Assessment.AssessmentPeriods');
             $entityAssessmentPeriods = $AssessmentPeriods->find()
                 ->where([
                     $AssessmentPeriods->aliasField('assessment_id') => $condition['assessment_id'],
@@ -2029,7 +2269,7 @@ class ReportCardStatusesTable extends ControllerActionTable
      * @author Poonam Kharka <poonam.kharka@mail.valuecoders.com>
      * @ticket POCOR-6836
      */
-    public function emailExcel(Event $event, ArrayObject $extra)
+    public function emailExcel(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
         $this->addReportCardsToEmailProcesses($params['institution_id'], $params['institution_class_id'], $params['report_card_id'], $params['student_id']);
@@ -2045,7 +2285,7 @@ class ReportCardStatusesTable extends ControllerActionTable
      * @author Poonam Kharka <poonam.kharka@mail.valuecoders.com>
      * @ticket POCOR-6836
      */
-    public function emailAllExcel(Event $event, ArrayObject $extra)
+    public function emailAllExcel(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
 
@@ -2122,7 +2362,7 @@ class ReportCardStatusesTable extends ControllerActionTable
         $security_role_ids = $this->getUserSecurityRoles();
         $ExcludedSecurityRoleCount = -1;
         if (!empty($security_role_ids)) {
-            $ExcludedSecurityRoleTable = TableRegistry::get('ReportCard.ReportCardExcludedSecurityRoles');
+            $ExcludedSecurityRoleTable = TableRegistry::getTableLocator()->get('ReportCard.ReportCardExcludedSecurityRoles');
             $ExcludedSecurityRoleCount = $ExcludedSecurityRoleTable->find('all')
                 ->where([
                     'security_role_id IN' => $security_role_ids,
@@ -2147,7 +2387,7 @@ class ReportCardStatusesTable extends ControllerActionTable
     private function addGpaReportCards($checkgpaStudent, $reportCardId,$selectedAcademicPeriodId)//POCOR-7807
     {
         $studentId = $checkgpaStudent;//POCOR-7656
-        $this->AcademicPeriods = TableRegistry::get('AcademicPeriod.AcademicPeriods');
+        $this->AcademicPeriods = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
         $academicPeriodOptions = $this->AcademicPeriods->getYearList(['isEditable' => true]);
         // $selectedAcademicPeriodId =  $this->AcademicPeriods->getCurrent();//POCOR-7807 to check fot previous academic periods
         $gpa = 0.00;
@@ -2307,7 +2547,7 @@ class ReportCardStatusesTable extends ControllerActionTable
      */
     private function getUserSecurityRoles()
     {
-        $SecurityGroupUsers = TableRegistry::get('Security.SecurityGroupUsers');
+        $SecurityGroupUsers = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
         $current_user = $this->Auth->user('id');
         $SecurityGroupUsersData = $SecurityGroupUsers
             ->find()
@@ -2339,8 +2579,8 @@ class ReportCardStatusesTable extends ControllerActionTable
 
         if (!$isAdmin) {
             $security_role_ids = $this->getUserSecurityRoles();
-            $SecurityRoleFunctions = TableRegistry::get('Security.SecurityRoleFunctions');
-            $SecurityFunctions = TableRegistry::get('Security.SecurityFunctions');
+            $SecurityRoleFunctions = TableRegistry::getTableLocator()->get('Security.SecurityRoleFunctions');
+            $SecurityFunctions = TableRegistry::getTableLocator()->get('Security.SecurityFunctions');
             $where = [$SecurityRoleFunctions->aliasField('security_role_id IN') => $security_role_ids];
         }
 
@@ -2356,7 +2596,7 @@ class ReportCardStatusesTable extends ControllerActionTable
                     $SecurityFunctions->aliasField('name') => $downloadName])
                 ->first();
 
-            //$SecurityRoleFunctions = TableRegistry::get('Security.SecurityRoleFunctions');
+            //$SecurityRoleFunctions = TableRegistry::getTableLocator()->get('Security.SecurityRoleFunctions');
             $canUserDownloadData = $SecurityRoleFunctions
                 ->find()
                 ->where([
@@ -2449,13 +2689,13 @@ class ReportCardStatusesTable extends ControllerActionTable
     private function addGenerateButton(array $buttons, $params)
     {
         $params['institution_id'] = $this->getInstitutionID();
-        $indexAttr = ['role' => 'menuitem', 'tabindex' => '-1', 'escape' => false];
+        $generateAttr = ['role' => 'menuitem', 'tabindex' => '-1', 'escape' => false];
         $reportCardId = $this->request->getQuery('report_card_id');
         $isAdmin = $this->AccessControl->isAdmin();
         if (!$isAdmin) {
             $security_role_ids = $this->getUserSecurityRoles();
-            $SecurityRoleFunctions = TableRegistry::get('Security.SecurityRoleFunctions');
-            $SecurityFunctions = TableRegistry::get('Security.SecurityFunctions');
+            $SecurityRoleFunctions = TableRegistry::getTableLocator()->get('Security.SecurityRoleFunctions');
+            $SecurityFunctions = TableRegistry::getTableLocator()->get('Security.SecurityFunctions');
             $where = [$SecurityRoleFunctions->aliasField('security_role_id IN') => $security_role_ids];
         }
         $canGenerate = $this->AccessControl->check(['Institutions', 'ReportCardStatuses', 'generate']);
@@ -2473,7 +2713,7 @@ class ReportCardStatusesTable extends ControllerActionTable
             if ($canGenerateAnyDate) {
                 $buttons['generate'] = [
                     'label' => '<i class="fa fa-refresh"></i>' . __('Generate'),
-                    'attr' => $indexAttr,
+                    'attr' => $generateAttr,
                     'url' => $generateUrl,
                 ];
             }
@@ -2516,14 +2756,14 @@ class ReportCardStatusesTable extends ControllerActionTable
                         && ($date >= $generateStartDate && $date <= $generateEndDate)) {
                         $buttons['generate'] = [
                             'label' => '<i class="fa fa-refresh"></i>' . __('Generate'),
-                            'attr' => $indexAttr,
+                            'attr' => $generateAttr,
                             'url' => $generateUrl
                         ];
                     } else {
-                        $indexAttr['title'] = $this->getMessage('ReportCardStatuses.date_closed');
+                        $generateAttr['title'] = $this->getMessage('ReportCardStatuses.date_closed');
                         $buttons['generate'] = [
                             'label' => '<i class="fa fa-refresh"></i>' . __('Generate'),
-                            'attr' => $indexAttr,
+                            'attr' => $generateAttr,
                             'url' => 'javascript:void(0)'
                         ];
                     }
@@ -2531,6 +2771,21 @@ class ReportCardStatusesTable extends ControllerActionTable
             }
         }
         return $buttons;
-    }
-//POCOR-7998:end
+    }//POCOR-7998:end
+
+    /*public function onGetEmailStatus(EventInterface $event, Entity $entity)
+    {
+        $emailStatuses = $this->ReportCardEmailProcesses->getEmailStatus();
+        $value = '<i class="fa fa-minus"></i>';
+
+        if ($entity->has('email_status_id')) {
+            $value = $emailStatuses[$entity->email_status_id];
+
+            if ($entity->email_status_id == $this->ReportCardEmailProcesses::ERROR && $entity->has('email_error_message')) {
+                $value .= '&nbsp&nbsp;<i class="fa fa-exclamation-circle fa-lg table-tooltip icon-red" data-placement="right" data-toggle="tooltip" data-animation="false" data-container="body" title="" data-html="true" data-original-title="' . $entity->email_error_message . '"></i>';
+            }
+        }
+
+        return $value;
+    }*/
 }

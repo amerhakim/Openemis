@@ -4,7 +4,7 @@ namespace Report\Model\Table;
 use ArrayObject;
 use Cake\ORM\Entity;
 use Cake\ORM\Query;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Http\ServerRequest;
 use App\Model\Table\AppTable;
 use Cake\ORM\TableRegistry;
@@ -32,14 +32,14 @@ class InstitutionInfrastructureSummaryReportTable extends AppTable
         $this->addBehavior('Report.ReportList');
     }
 
-    public function beforeAction(Event $event)
+    public function beforeAction(EventInterface $event)
     {
         $this->fields = [];
         $this->ControllerAction->field('feature');
         $this->ControllerAction->field('format');
     }
 
-    public function onExcelBeforeQuery(Event $event, ArrayObject $settings, Query $query)
+    public function onExcelBeforeQuery(EventInterface $event, ArrayObject $settings, Query $query)
     {
         $requestData = json_decode($settings['process']['params']);
         $areaLevelId = $requestData->area_level_id;
@@ -47,15 +47,19 @@ class InstitutionInfrastructureSummaryReportTable extends AppTable
         $institution_id = $requestData->institution_id;
         $institution_status_id = $requestData->institution_status_id;
         $academic_period_id = $requestData->academic_period_id;
-        $AreaLvlT = TableRegistry::get('Area.AreaLevels'); 
+        $AreaLvlT = TableRegistry::getTableLocator()->get('Area.AreaLevels'); 
 	    $AreaLvlData = $AreaLvlT->find('all')->where(['id' => $areaLevelId])->first();
-        $AreaT = TableRegistry::get('Area.Areas');                
+        $AreaT = TableRegistry::getTableLocator()->get('Area.Areas');                
         //Level-1
         if($areaId != -1){
             $AreaData = $AreaT->find('all',['fields'=>'id'])->where(['parent_id' => $areaId])->toArray();
         }else{
             $AreaData = $AreaT->find('all',['fields'=>'id'])->where(['area_level_id' => $areaLevelId])->toArray();
         }
+
+        $AcademicPeriods = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
+        $acedmicPeriodData = $AcademicPeriods->find()->where([$AcademicPeriods->aliasField('id') => $academic_period_id])->first();
+        $AcademicPeriodsStartYear = $acedmicPeriodData->start_year;
         
         $childArea =[];
         $childAreaMain = [];
@@ -165,7 +169,7 @@ class InstitutionInfrastructureSummaryReportTable extends AppTable
             ,COUNT(DISTINCT(institution_lands.id)) land_counter
         FROM institution_lands
         WHERE institution_lands.land_status_id = 1
-        AND institution_lands.academic_period_id = $academic_period_id
+        AND institution_lands.start_year = $AcademicPeriodsStartYear
         GROUP BY institution_lands.institution_id)",
             'conditions' => [
                 'lands_info.institution_id = institutions.id' 
@@ -178,7 +182,7 @@ class InstitutionInfrastructureSummaryReportTable extends AppTable
             ,COUNT(DISTINCT(institution_buildings.id)) building_counter
         FROM institution_buildings
         WHERE institution_buildings.building_status_id = 1
-        AND institution_buildings.academic_period_id = $academic_period_id
+        AND institution_buildings.start_year = $AcademicPeriodsStartYear
         GROUP BY institution_buildings.institution_id)",
             'conditions' => [
                 'buildings_info.institution_id = institutions.id' 
@@ -191,7 +195,7 @@ class InstitutionInfrastructureSummaryReportTable extends AppTable
             ,COUNT(DISTINCT(institution_floors.id)) floor_counter
         FROM institution_floors
         WHERE institution_floors.floor_status_id = 1
-        AND institution_floors.academic_period_id = $academic_period_id
+        AND institution_floors.start_year = $AcademicPeriodsStartYear
         GROUP BY institution_floors.institution_id)",
             'conditions' => [
                 'floors_info.institution_id = institutions.id' 
@@ -207,7 +211,7 @@ class InstitutionInfrastructureSummaryReportTable extends AppTable
         INNER JOIN room_types
         ON room_types.id = institution_rooms.room_type_id
         WHERE institution_rooms.room_status_id = 1
-        AND institution_rooms.academic_period_id = $academic_period_id
+         AND institution_rooms.start_year =  $AcademicPeriodsStartYear
         GROUP BY institution_rooms.institution_id)",
             'conditions' => [
                 'rooms_info.institution_id = institutions.id' 
@@ -233,7 +237,7 @@ class InstitutionInfrastructureSummaryReportTable extends AppTable
     }
     
 
-     public function onExcelUpdateFields(Event $event, ArrayObject $settings, ArrayObject $fields)
+     public function onExcelUpdateFields(EventInterface $event, ArrayObject $settings, ArrayObject $fields)
      { 
         $newFields[] = [
             'key' => 'academic_period',

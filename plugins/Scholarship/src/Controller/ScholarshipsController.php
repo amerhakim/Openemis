@@ -3,7 +3,7 @@ namespace Scholarship\Controller;
 
 use ArrayObject;
 
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\ORM\Table;
 use Cake\ORM\Query;
 use Cake\Utility\Inflector;
@@ -16,7 +16,7 @@ class ScholarshipsController extends AppController
     public function initialize(): void
     {
         parent::initialize();
-        $this->loadModel('User.Users');
+        $this->Users = $this->fetchTable('User.Users');
         $this->loadComponent('Scholarship.ScholarshipTabs');
     }
 
@@ -26,9 +26,11 @@ class ScholarshipsController extends AppController
         $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'Scholarship.Scholarships']);
     }
 
-    // public function UsersDirectory(){
-    //     echo "asdfas";die;
-    // }
+    //POCOR-9435 start
+    public function UsersDirectory(){
+       $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'Scholarship.UsersDirectory']);
+    }
+    //POCOR-9435 end
 
     public function Applications()
     {
@@ -81,9 +83,15 @@ class ScholarshipsController extends AppController
     
     }
 
+    public function Qualifications()
+    {
+        $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'Scholarship.Qualifications']);
+    }
+
+
     // end
 
-    public function onInitialize(Event $event, Table $model, ArrayObject $extra)
+    public function onInitialize(EventInterface $event, Table $model, ArrayObject $extra)
     {
         $this->Navigation->addCrumb('Scholarships', ['plugin' => $this->getPlugin(), 'controller' => $this->getName(), 'action' => 'Scholarships', 'index']);
         $header = __('Scholarships');
@@ -103,10 +111,8 @@ class ScholarshipsController extends AppController
                 $model->toggle('edit', false);
                 $model->toggle('remove', false);
 
-                /*$queryString = $this->request->getQuery('queryString');
-                echo "<pre>"; print_r($queryString);die;*/
+                /*$queryString = $this->request->getQuery('queryString');*/
                 $queryString = $this->getQueryString();
-           //     echo "<pre>"; print_r($queryString); die;
                 if(isset($queryString)){
                     $applicantId = $this->getQueryString('applicant_id');
                     $header = $this->Users->get($applicantId)->name;
@@ -125,8 +131,8 @@ class ScholarshipsController extends AppController
                 $model->toggle('edit', true);
                 $model->toggle('remove', true);
 
-                /*$queryString = $this->request->getQuery('queryString');
-                echo "<pre>"; print_r($queryString);die;*/
+                /*$queryString = $this->request->getQuery('queryString'); */
+
                 $queryString = $this->getQueryString();
                 if(isset($queryString)){
                     $applicantId = $this->getQueryString('applicant_id');
@@ -144,11 +150,10 @@ class ScholarshipsController extends AppController
         $this->set('contentHeader', $header);
 
         $persona = true;
-        $event = new Event('Model.Navigation.breadcrumb', $this, [$this->request, $this->Navigation, $persona]);
-        $event = $model->getEventManager()->dispatch($event);
+        $event = $model->dispatchEvent('Model.Navigation.breadcrumb', [$this->request, $this->Navigation, $persona], $this);
     }
 
-    public function beforeQuery(Event $event, Table $model, Query $query, ArrayObject $extra)
+    public function beforeQuery(EventInterface $event, Table $model, Query $query, ArrayObject $extra)
     {
         $request = $this->getQueryString();
         if (!is_null($request)) {
@@ -164,7 +169,7 @@ class ScholarshipsController extends AppController
         }
     }
 
-    public function beforeFilter(Event|\Cake\Event\EventInterface $event)
+    public function beforeFilter(EventInterface $event)
     {
         if ($this->getPlugin() == 'Scholarship') {
             $this->Security->setConfig('validatePost', false);

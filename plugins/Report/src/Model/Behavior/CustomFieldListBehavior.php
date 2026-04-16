@@ -6,10 +6,11 @@ use ArrayObject;
 use Cake\ORM\Behavior;
 use Cake\ORM\TableRegistry;
 use Cake\ORM\Entity;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Utility\Inflector;
 use Cake\ORM\Table;
 use Cake\Log\Log; // POCOR-9116
+use Cake\Datasource\ConnectionManager;
 
 class CustomFieldListBehavior extends Behavior
 {
@@ -62,7 +63,7 @@ class CustomFieldListBehavior extends Behavior
     }
 
     // Model.excel.onExcelBeforeStart
-    public function onExcelBeforeStart(Event $event, ArrayObject $settings, ArrayObject $sheets)
+    public function onExcelBeforeStart(EventInterface $event, ArrayObject $settings, ArrayObject $sheets)
     {
         if (!(is_null($this->getConfig('moduleKey')))) {
             $filter = $this->getFilter($this->getConfig('model'));
@@ -78,7 +79,7 @@ class CustomFieldListBehavior extends Behavior
                     $this->excelContent($sheets, $name);
                 }
             } else { // POCOR-9126 start
-                Log::debug(__FUNCTION__ . '7');
+//                Log::debug(__FUNCTION__ . '7'); // POCOR-9510 removed logging
                 $name = $this->_table->getAlias();
                 $this->excelContent($sheets, $name);
             } // POCOR-9126 end
@@ -102,7 +103,7 @@ class CustomFieldListBehavior extends Behavior
      */
     public function getFilter($model)
     {
-        $CustomModuleTable = TableRegistry::get('CustomField.CustomModules');
+        $CustomModuleTable = TableRegistry::getTableLocator()->get('CustomField.CustomModules');
         $filter = $CustomModuleTable
             ->find()
             ->where([$CustomModuleTable->aliasField('model') => $model])
@@ -146,7 +147,7 @@ class CustomFieldListBehavior extends Behavior
     {
         $filterKey = '';
         if (isset($filter)) {
-            $associations = TableRegistry::get($filter)->associations();
+            $associations = TableRegistry::getTableLocator()->get($filter)->associations();
             foreach ($associations as $assoc) {
                 if ($assoc->getRegistryAlias() == $model) {
                     $filterKey = $assoc->getForeignKey();
@@ -206,7 +207,7 @@ class CustomFieldListBehavior extends Behavior
             $formId = $configCondition[$formKeyAlias] ?? -1;
         }
 
-        $SurveyFormsTable = TableRegistry::get('Survey.SurveyForms');
+        $SurveyFormsTable = TableRegistry::getTableLocator()->get('Survey.SurveyForms');
         return $SurveyFormsTable
             ->find('list', [
                 'keyField' => 'id',
@@ -239,7 +240,7 @@ class CustomFieldListBehavior extends Behavior
         return $this->_condition;
     }
 
-    public function onExcelUpdateFields(Event $event, ArrayObject $settings, ArrayObject $fields)
+    public function onExcelUpdateFields(EventInterface $event, ArrayObject $settings, ArrayObject $fields)
     {
         if (isset($settings['sheet']['customFieldOptions'])) {
             $this->setCustomFieldOptionsList($settings['sheet']['customFieldOptions']);
@@ -399,24 +400,37 @@ class CustomFieldListBehavior extends Behavior
             } elseif (isset($customFormField['custom_form']['custom_fields'])) {
                 $fields = $customFormField['custom_form']['custom_fields'];
             }
-
-            if (!(is_null($fields))) {
+            // POCOR-9265 start
+            if (!empty($fields)) {
+                // Detect if any field has an ->order property
+                $hasOrder = false;
                 foreach ($fields as $field) {
-                    if ($field->field_type != 'STUDENT_LIST') {
-                        $customFields[$field->id] = $field;
+                    if (isset($field->_joinData->order)) {
+                        $hasOrder = true;
+                        break;
                     }
                 }
-            }
-            if (!empty($customFields)) {
-                ksort($customFields);
+
+                if ($hasOrder) {
+                    // Sort by ->order, push missing ->order to the end
+                    uasort($fields, function($a, $b) {
+                        $oA = isset($a->_joinData->order) ? (int)$a->_joinData->order : PHP_INT_MAX;
+                        $oB = isset($b->_joinData->order) ? (int)$b->_joinData->order : PHP_INT_MAX;
+                        return $oA <=> $oB;
+                    });
+                } else {
+                    // Fallback: sort by key (ID)
+                    ksort($fields);
+                }
+                // POCOR-9265 end
             }
         }
-        return $customFields;
+        return $fields;
     }
 
     // Function to generate the excel content
 
-    public function onExcelRenderCustomField(Event $event, Entity $entity, array $attr) // POCOR-9116
+    public function onExcelRenderCustomField(EventInterface $event, Entity $entity, array $attr) // POCOR-9116
     {
         // Getting the temporary field values that is set
         $tmpFieldValues = $this->getTmpFieldValues();
@@ -481,6 +495,11 @@ class CustomFieldListBehavior extends Behavior
      */
     public function getFieldValue($recordId)
     {
+        //POCOR-9182 START
+        // Set group_concat_max_len to handle longer text values at the beginning
+        $conn = ConnectionManager::get('default');
+        $conn->execute('SET SESSION group_concat_max_len = 1048576'); // 1MB limit
+        //POCOR-9182 END
         $customFieldValueTable = $this->CustomFieldValues;
         $customFieldsForeignKey = $customFieldValueTable->CustomFields->getForeignKey();
         $customRecordsForeignKey = $customFieldValueTable->CustomRecords->getForeignKey();
@@ -536,11 +555,11 @@ class CustomFieldListBehavior extends Behavior
                 ->where([$TableCellTable->aliasField($customFieldsForeignKey) . ' IN ' => $tableCustomFieldIds, $TableCellTable->aliasField($customRecordsForeignKey) => $recordId])
                 ->map(function ($row) use ($tableCellData, $customFieldsForeignKey, $customColumnForeignKey, $customRowForeignKey) {
                     $value = null;
-                    if (isset($row['number_value']) && $row['number_value']) {
+                    if (isset($row['number_value'])) { //POCOR-9272
                         $value = $row['number_value'];
-                    } elseif (isset($row['text_value']) && $row['text_value']) {
+                    } elseif (isset($row['text_value'])) { //POCOR-9272
                         $value = $row['text_value'];
-                    } elseif (isset($row['decimal_value']) && $row['decimal_value']) {
+                    } elseif (isset($row['decimal_value'])) { //POCOR-9272
                         $value = $row['decimal_value'];
                     }
                     $tableCellData[$row[$customFieldsForeignKey]][$row[$customColumnForeignKey]][$row[$customRowForeignKey]] = $value;
@@ -575,7 +594,7 @@ class CustomFieldListBehavior extends Behavior
         return $this->_customFieldOptionsList;
     }
 
-    /**
+    /**bef
      * // POCOR-9116
      *    Function to get the custom values for each field values specified
      *

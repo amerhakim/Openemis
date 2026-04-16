@@ -8,11 +8,13 @@ use Cake\ORM\Query;
 use Cake\ORM\Entity;
 use Cake\ORM\TableRegistry;
 use Cake\ORM\ResultSet;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\I18n\FrozenTime;
 use Cake\Log\Log;
 
 use App\Model\Table\ControllerActionTable;
+use Institution\Model\Traits\ProfilePermissionTrait; //POCOR-9598: centralised profile permission check
+
 /**
  *
  * This class is used to generate report from profile tabs
@@ -22,13 +24,21 @@ use App\Model\Table\ControllerActionTable;
  */
 class ClassesProfilesTable extends ControllerActionTable
 {
+    use ProfilePermissionTrait; //POCOR-9598: security_role_functions execute-permission check
+
     private $statusOptions = [];
     private $reportProcessList = [];
+
+    //POCOR-9598: security_functions name+controller for class profile buttons (portable — no hardcoded IDs)
+    const GENERATE_FUNCTION_NAME = 'Generate Classes Profile';
+    const DOWNLOAD_FUNCTION_NAME = 'Download Classes Profile';
+    const FUNCTION_CONTROLLER    = 'Institutions';
     // for status
     CONST NEW_REPORT = 1;
     CONST IN_PROGRESS = 2;
     CONST GENERATED = 3;
     CONST PUBLISHED = 4;
+    CONST FAILED = 5; //POCOR-9598: Failed status for stuck-in-progress profiles
 
     CONST MAX_PROCESSES = 2;
 
@@ -69,7 +79,8 @@ class ClassesProfilesTable extends ControllerActionTable
             self::NEW_REPORT => __('New'),
             self::IN_PROGRESS => __('In Progress'),
             self::GENERATED => __('Generated'),
-            self::PUBLISHED => __('Published')
+            self::PUBLISHED => __('Published'),
+            self::FAILED => __('Failed') //POCOR-9598: Failed status
         ];
         $this->addBehavior('Institution.InstitutionTab');
     }
@@ -94,7 +105,7 @@ class ClassesProfilesTable extends ControllerActionTable
         return $events;
     }
 
-    public function onUpdateActionButtons(Event $event, Entity $entity, array $buttons)
+    public function onUpdateActionButtons(EventInterface $event, Entity $entity, array $buttons)
     {
         $buttons = parent::onUpdateActionButtons($event, $entity, $buttons);
         // check if report card request is valid
@@ -104,7 +115,13 @@ class ClassesProfilesTable extends ControllerActionTable
         unset($buttons['view']);
         //END:POCOR-6667
         if (!is_null($reportCardId) && $this->ReportCards->exists([$this->ReportCards->getPrimaryKey() => $reportCardId])) {
-            $indexAttr = ['role' => 'menuitem', 'tabindex' => '-1', 'escape' => false];
+            $indexAttr = ['role' => 'menuitem',
+                'tabindex' => '-1',
+                'escape' => false,
+                'target' => '_blank'];
+            $generateAttr = ['role' => 'menuitem',
+                'tabindex' => '-1',
+                'escape' => false];
             $params = [
                 'class_profile_template_id' => $reportCardId,
                 'institution_id' => $entity->id ?? $this->getQueryString('institution_id'), //POCOR-8551
@@ -113,28 +130,39 @@ class ClassesProfilesTable extends ControllerActionTable
             ];
 
             // Download button, status must be generated or published
-            if ($this->AccessControl->check(['Institutions', 'ClassesProfiles', 'downloadExcel']) && $entity->has('report_card_status') && in_array($entity->report_card_status, [self::GENERATED, self::PUBLISHED])) {
-                //START:POCOR-6667
-                $viewPdfUrl = $this->setQueryString($this->url('viewPDF'), $params);
-                $buttons['viewPdf'] = [
-                    'label' => '<i class="fa fa-eye"></i>'.__('View PDF'),
-                    'attr' => $indexAttr,
-                    'url' => $viewPdfUrl
-                ];
-                //END:POCOR-6667
-                $downloadPdfUrl = $this->setQueryString($this->url('downloadPDF'), $params);
-                $buttons['downloadPdf'] = [
-                    'label' => '<i class="fa kd-download"></i>'.__('Download PDF'),
-                    'attr' => $indexAttr,
-                    'url' => $downloadPdfUrl
-                ];
-                $downloadUrl = $this->setQueryString($this->url('downloadExcel'), $params);
+            if ($this->AccessControl->check(['Institutions', 'ClassesProfiles', 'downloadExcel'])
+                && $entity->has('report_card_status') && in_array($entity->report_card_status, [self::GENERATED, self::PUBLISHED])) 
+            {
+                $downloadUrl = $this->url('downloadExcel');
+                $downloadUrl['1'] = $queryString;
                 $buttons['download'] = [
                     'label' => '<i class="fa kd-download"></i>'.__('Download Excel'),
                     'attr' => $indexAttr,
                     'url' => $downloadUrl
                 ];
             }
+
+            //POCOR-9585 start
+            if($this->AccessControl->check(['Institutions', 'ClassesProfiles', 'download']) &&
+             $entity->has('report_card_status') && in_array($entity->report_card_status, [self::GENERATED, self::PUBLISHED]))
+            {
+                $viewPdfUrl = $this->url('viewPDF');
+                $viewPdfUrl['1'] = $queryString;
+                $buttons['viewPdf'] = [
+                    'label' => '<i class="fa fa-eye"></i>'.__('View PDF'),
+                    'attr' => $indexAttr,
+                    'url' => $viewPdfUrl
+                ];
+
+                $downloadPdfUrl =$this->url('downloadPDF');
+                $downloadPdfUrl['1'] = $queryString;
+                $buttons['downloadPdf'] = [
+                    'label' => '<i class="fa kd-download"></i>'.__('Download PDF'),
+                    'attr' => $indexAttr,
+                    'url' => $downloadPdfUrl
+                ];
+            } //POCOR-9585 end
+
             // Generate button, all statuses
             if ($this->AccessControl->check(['Institutions', 'ClassesProfiles', 'generate'])) {
                 $generateUrl = $this->setQueryString($this->url('generate'), $params);
@@ -157,14 +185,14 @@ class ClassesProfilesTable extends ControllerActionTable
                 if ((!empty($generateStartDate) && !empty($generateEndDate)) && ($date >= $generateStartDate && $date <= $generateEndDate)) {
                     $buttons['generate'] = [
                             'label' => '<i class="fa fa-refresh"></i>'. __('Generate'),
-                            'attr' => $indexAttr,
+                            'attr' => $generateAttr,
                             'url' => $generateUrl
                             ];
                 } else {
-                    $indexAttr['title'] = $this->getMessage('ClassesProfiles.date_closed');
+                    $generateAttr['title'] = $this->getMessage('ClassesProfiles.date_closed');
                     $buttons['generate'] = [
                             'label' => '<i class="fa fa-refresh"></i>'. __('Generate'),
-                            'attr' => $indexAttr,
+                            'attr' => $generateAttr,
                             'url' => 'javascript:void(0)'
                             ];
                 }
@@ -178,7 +206,7 @@ class ClassesProfilesTable extends ControllerActionTable
                 $publishUrl = $this->setQueryString($this->url('publish'), $params);
                 $buttons['publish'] = [
                     'label' => '<i class="fa kd-publish"></i>'.__('Publish'),
-                    'attr' => $indexAttr,
+                    'attr' => $generateAttr,
                     'url' => $publishUrl
                 ];
             }
@@ -193,7 +221,7 @@ class ClassesProfilesTable extends ControllerActionTable
                 $unpublishUrl = $this->setQueryString($this->url('unpublish'), $params);
                 $buttons['unpublish'] = [
                     'label' => '<i class="fa kd-unpublish"></i>'.__('Unpublish'),
-                    'attr' => $indexAttr,
+                    'attr' => $generateAttr,
                     'url' => $unpublishUrl
                 ];
             }
@@ -201,7 +229,7 @@ class ClassesProfilesTable extends ControllerActionTable
         return $buttons;
     }
 
-    public function beforeAction(Event $event, ArrayObject $extra)
+    public function beforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('class_name', ['sort' => ['field' => 'class_name']]);
         $this->field('institution_name', ['sort' => ['field' => 'name']]);
@@ -215,7 +243,7 @@ class ClassesProfilesTable extends ControllerActionTable
         $this->fields['student_status_id']['visible'] = false;
     }
 
-    public function indexBeforeAction(Event $event, ArrayObject $extra)
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('report_queue');
         $this->setFieldOrder(['class_name', 'institution_name', 'profile_name', 'status', 'started_on', 'completed_on', 'report_queue']);
@@ -240,7 +268,7 @@ class ClassesProfilesTable extends ControllerActionTable
             ->toArray();
     }
 
-    public function indexBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function indexBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
         $session = $this->request->getSession();
         $institutionId = $this->getInstitutionID();
@@ -311,11 +339,13 @@ class ClassesProfilesTable extends ControllerActionTable
 
     }
 
-    public function indexAfterAction(Event $event, Query $query, ResultSet $data, ArrayObject $extra)
+    public function indexAfterAction(EventInterface $event, Query $query, ResultSet $data, ArrayObject $extra)
     {
         $reportCardId = $this->request->getQuery('class_profile_template_id');
         $academicPeriodId = $this->request->getQuery('academic_period_id');
         $institutionId = $this->request->getQuery('institution_id');
+
+        //Log::debug('@ClassesProfilesTable::indexAfterAction ENTRY reportCardId=' . ($reportCardId ?? 'NULL') . ' academicPeriodId=' . ($academicPeriodId ?? 'NULL') . ' institutionId=' . ($institutionId ?? 'NULL')); //[TEMP-LOG]
 
         if (!is_null($reportCardId)) {
             $existingReportCard = $this->ReportCards->exists([$this->ReportCards->getPrimaryKey() => $reportCardId]);
@@ -333,6 +363,8 @@ class ClassesProfilesTable extends ControllerActionTable
                         }
                     }
                 }
+
+                //Log::debug('@ClassesProfilesTable::indexAfterAction toolbar check generatedCount=' . $generatedCount . ' publishedCount=' . $publishedCount . ' reportCardId=' . $reportCardId); //[TEMP-LOG]
 
                 $toolbarAttr = [
                     'class' => 'btn btn-xs btn-default',
@@ -387,13 +419,14 @@ class ClassesProfilesTable extends ControllerActionTable
                 }
                 $date = FrozenTime::now()->format('Y-m-d');
 
+                //Log::debug('@ClassesProfilesTable::indexAfterAction generateAll dateCheck generateStartDate=' . ($generateStartDate ?? 'NULL') . ' generateEndDate=' . ($generateEndDate ?? 'NULL') . ' today=' . $date . ' windowOpen=' . ((!empty($generateStartDate) && !empty($generateEndDate) && $date >= $generateStartDate && $date <= $generateEndDate) ? 'YES' : 'NO')); //[TEMP-LOG]
+
                 if (!empty($generateStartDate) && !empty($generateEndDate) && $date >= $generateStartDate && $date <= $generateEndDate) {
                     $extra['toolbarButtons']['generateAll'] = $generateButton;
                 } else {
-                    $generateButton['attr']['data-html'] = true;
-                    $generateButton['attr']['title'] .= __('<br>'.$this->getMessage('ReportCardStatuses.date_closed'));
-                    $generateButton['url'] = 'javascript:void(0)';
-                    $extra['toolbarButtons']['generateAll'] = $generateButton;
+                    //POCOR-9598: start - hide Generate All button and show warning when date window is closed
+                    $this->Alert->warning(__('This profile template generation is not enabled. Consult with system administrator to check the dates.'), ['type' => 'string', 'reset' => true]);
+                    //POCOR-9598: end
                 }
 
                 // Publish all button
@@ -419,18 +452,18 @@ class ClassesProfilesTable extends ControllerActionTable
         }
     }
 
-    public function getSearchableFields(Event $event, ArrayObject $searchableFields)
+    public function getSearchableFields(EventInterface $event, ArrayObject $searchableFields)
     {
         $searchableFields[] = 'institution_name';
     }
 
-    public function viewBeforeAction(Event $event, ArrayObject $extra)
+    public function viewBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->setFieldOrder(['class_name', 'institution_name', 'report_card', 'status', 'started_on', 'completed_on', 'report_queue']);
         $this->setFieldVisible(['view'], ['class_name', 'institution_name', 'report_card', 'status', 'started_on', 'completed_on', 'report_queue']);
     }
 
-    public function viewBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function viewBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
         $params = $this->request->getQuery();
         if(!empty($params['class_profile_template_id'])) {
@@ -470,7 +503,7 @@ class ClassesProfilesTable extends ControllerActionTable
         }
     }
 
-    public function onGetStatus(Event $event, Entity $entity)
+    public function onGetStatus(EventInterface $event, Entity $entity)
     {
         if ($entity->has('report_card_status')) {
             $value = $this->statusOptions[$entity->report_card_status];
@@ -480,7 +513,7 @@ class ClassesProfilesTable extends ControllerActionTable
         return $value;
     }
 
-    public function onGetStartedOn(Event $event, Entity $entity)
+    public function onGetStartedOn(EventInterface $event, Entity $entity)
     {
         $value = '';
         if ($entity->has('report_card_started_on')) {
@@ -490,7 +523,7 @@ class ClassesProfilesTable extends ControllerActionTable
         return $value;
     }
 
-    public function onGetCompletedOn(Event $event, Entity $entity)
+    public function onGetCompletedOn(EventInterface $event, Entity $entity)
     {
         $value = '';
         if ($entity->has('report_card_completed_on')) {
@@ -500,7 +533,7 @@ class ClassesProfilesTable extends ControllerActionTable
         return $value;
     }
 
-    public function onGetReportQueue(Event $event, Entity $entity)
+    public function onGetReportQueue(EventInterface $event, Entity $entity)
     {
         if ($entity->has('class_profile_template_id')) {
             $reportCardId = $entity->class_profile_template_id;
@@ -527,7 +560,7 @@ class ClassesProfilesTable extends ControllerActionTable
         }
     }
 
-    public function onGetProfileName(Event $event, Entity $entity)
+    public function onGetProfileName(EventInterface $event, Entity $entity)
     {
         $value = '';
         if ($entity->has('class_profile_template_id')) {
@@ -546,7 +579,7 @@ class ClassesProfilesTable extends ControllerActionTable
         return $value;
     }
 
-    public function downloadExcel(Event $event, ArrayObject $extra)
+    public function downloadExcel(EventInterface $event, ArrayObject $extra)
     {
         $model = $this->ClassProfiles;
         $ids = $this->getQueryString();
@@ -574,7 +607,7 @@ class ClassesProfilesTable extends ControllerActionTable
         exit();
     }
 
-    public function downloadPDF(Event $event, ArrayObject $extra)
+    public function downloadPDF(EventInterface $event, ArrayObject $extra)
     {
         $model = $this->ClassProfiles;
         $ids = $this->getQueryString();
@@ -619,7 +652,7 @@ class ClassesProfilesTable extends ControllerActionTable
     * return file
     * @ticket POCOR-6667
     */
-    public function viewPDF(Event $event, ArrayObject $extra)
+    public function viewPDF(EventInterface $event, ArrayObject $extra)
     {
         $model = $this->ClassProfiles;
         $ids = $this->getQueryString();
@@ -659,27 +692,35 @@ class ClassesProfilesTable extends ControllerActionTable
         exit();
     }
 
-    public function generate(Event $event, ArrayObject $extra)
+    public function generate(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
+        //Log::debug('@ClassesProfilesTable::generate ENTRY params=' . json_encode($params)); //[TEMP-LOG]
         $hasTemplate = $this->ReportCards->checkIfHasTemplate($params['class_profile_template_id']);
+        //Log::debug('@ClassesProfilesTable::generate hasTemplate=' . ($hasTemplate ? 'true' : 'false') . ' class_profile_template_id=' . ($params['class_profile_template_id'] ?? 'NULL') . ' institutionId=' . ($params['institution_id'] ?? 'NULL')); //[TEMP-LOG]
 
         if ($hasTemplate) {
+            //Log::debug('@ClassesProfilesTable::generate hasTemplate=true, calling addReportCardsToProcesses'); //[TEMP-LOG]
             $this->addReportCardsToProcesses($params['academic_period_id'], $params['class_profile_template_id'], $params['institution_id'], $params['institution_class_id']);
-            $this->triggerGenerateAllReportCardsShell($params['academic_period_id'], $params['class_profile_template_id'], $params['institution_id'], $params['institution_class_id']);
+            //Log::debug('@ClassesProfilesTable::generate back from addReportCardsToProcesses, calling triggerGenerateReportCardCommand'); //[TEMP-LOG]
+            $this->triggerGenerateReportCardCommand($params['academic_period_id'], $params['class_profile_template_id'], $params['institution_id'], $params['institution_class_id']);
+            //Log::debug('@ClassesProfilesTable::generate back from triggerGenerateReportCardCommand'); //[TEMP-LOG]
             $this->Alert->warning('ReportCardStatuses.generate');
         } else {
+            //Log::debug('@ClassesProfilesTable::generate hasTemplate=false, showing noTemplate alert'); //[TEMP-LOG]
             $url = $this->url('index');
             $this->Alert->warning('ReportCardStatuses.noTemplate');
         }
 
         $event->stopPropagation();
+        //Log::debug('@ClassesProfilesTable::generate EXIT redirecting to index'); //[TEMP-LOG]
         return $this->controller->redirect($this->url('index'));
     }
 
-    public function generateAll(Event $event, ArrayObject $extra)
+    public function generateAll(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
+        //Log::debug('@ClassesProfilesTable::generateAll ENTRY params=' . json_encode($params)); //[TEMP-LOG]
         $hasTemplate = $this->ReportCards->checkIfHasTemplate($params['class_profile_template_id']);
 
         if ($hasTemplate) {
@@ -693,22 +734,29 @@ class ClassesProfilesTable extends ControllerActionTable
                 ])
                 ->count();
 
+            //Log::debug('@ClassesProfilesTable::generateAll hasTemplate=' . ($hasTemplate ? 'true' : 'false') . ' inProgress=' . $inProgress . ' institutionId=' . ($params['institution_id'] ?? 'NULL')); //[TEMP-LOG]
             if (!$inProgress) {
+                //Log::debug('@ClassesProfilesTable::generateAll inProgress=0, calling addReportCardsToProcesses'); //[TEMP-LOG]
                 $this->addReportCardsToProcesses($params['academic_period_id'], $params['class_profile_template_id'], $params['institution_id'], $params['institution_class_id']);
-                $this->triggerGenerateAllReportCardsShell($params['academic_period_id'], $params['class_profile_template_id'], $params['institution_id'], $params['institution_class_id']);
+                //Log::debug('@ClassesProfilesTable::generateAll back from addReportCardsToProcesses, calling triggerGenerateReportCardCommand'); //[TEMP-LOG]
+                $this->triggerGenerateReportCardCommand($params['academic_period_id'], $params['class_profile_template_id'], $params['institution_id'], $params['institution_class_id']);
+                //Log::debug('@ClassesProfilesTable::generateAll back from triggerGenerateReportCardCommand'); //[TEMP-LOG]
                 $this->Alert->warning('ReportCardStatuses.generateAll');
             } else {
+                //Log::debug('@ClassesProfilesTable::generateAll inProgress=' . $inProgress . ', showing inProgress alert'); //[TEMP-LOG]
                 $this->Alert->warning('ReportCardStatuses.inProgress');
             }
         } else {
+            //Log::debug('@ClassesProfilesTable::generateAll hasTemplate=false, showing noTemplate alert'); //[TEMP-LOG]
             $this->Alert->warning('ReportCardStatuses.noTemplate');
         }
 
         $event->stopPropagation();
+        //Log::debug('@ClassesProfilesTable::generateAll EXIT redirecting to index'); //[TEMP-LOG]
         return $this->controller->redirect($this->url('index'));
     }
 
-    public function downloadAllPdf(Event $event, ArrayObject $extra)
+    public function downloadAllPdf(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
         // only download report cards with generated or published status
@@ -765,7 +813,7 @@ class ClassesProfilesTable extends ControllerActionTable
         }
     }
 
-    public function downloadAll(Event $event, ArrayObject $extra)
+    public function downloadAll(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
 
@@ -814,7 +862,7 @@ class ClassesProfilesTable extends ControllerActionTable
         }
     }
 
-    public function publish(Event $event, ArrayObject $extra)
+    public function publish(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
         $result = $this->ClassProfiles->updateAll(['status' => self::PUBLISHED], $params);
@@ -823,7 +871,7 @@ class ClassesProfilesTable extends ControllerActionTable
         return $this->controller->redirect($this->url('index'));
     }
 
-    public function publishAll(Event $event, ArrayObject $extra)
+    public function publishAll(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
 
@@ -843,7 +891,7 @@ class ClassesProfilesTable extends ControllerActionTable
         return $this->controller->redirect($this->url('index'));
     }
 
-    public function unpublish(Event $event, ArrayObject $extra)
+    public function unpublish(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
         $result = $this->ClassProfiles->updateAll(['status' => self::NEW_REPORT], $params);
@@ -852,7 +900,7 @@ class ClassesProfilesTable extends ControllerActionTable
         return $this->controller->redirect($this->url('index'));
     }
 
-    public function unpublishAll(Event $event, ArrayObject $extra)
+    public function unpublishAll(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
         // only unpublish report cards with published status to new status
@@ -873,6 +921,7 @@ class ClassesProfilesTable extends ControllerActionTable
 
     private function addReportCardsToProcesses($academicPeriodId, $reportCardId, $institutionId = null, $institutionClassId = null)
     {
+        //Log::debug('@ClassesProfilesTable::addReportCardsToProcesses ENTRY academicPeriodId=' . $academicPeriodId . ' reportCardId=' . $reportCardId . ' institutionId=' . ($institutionId ?? 'NULL') . ' institutionClassId=' . ($institutionClassId ?? 'NULL')); //[TEMP-LOG]
         Log::write('debug', 'Initialize Add All Class Report Cards '.$reportCardId.' for Institution '.$institutionId.' to processes ('.FrozenTime::now().')');
 
         $ClassProfileProcesses = TableRegistry::getTableLocator()->get('ReportCard.ClassProfileProcesses');
@@ -898,6 +947,8 @@ class ClassesProfilesTable extends ControllerActionTable
             )
             ->where($where)
             ->toArray();
+
+        //Log::debug('@ClassesProfilesTable::addReportCardsToProcesses fetched ' . count($institutionData) . ' institution records'); //[TEMP-LOG]
 
         foreach ($institutionData as $institution) {
             // Class Report card processes
@@ -951,13 +1002,44 @@ class ClassesProfilesTable extends ControllerActionTable
         }
 
         Log::write('debug', 'End Add All Class profile Report Cards '.$reportCardId.' for Class '.$institution->institution_class_id.' of Institution'.$institution->id.' to processes ('.FrozenTime::now().')');
+        //Log::debug('@ClassesProfilesTable::addReportCardsToProcesses EXIT total records added=' . count($institutionData)); //[TEMP-LOG]
     }
 
-    private function triggerGenerateAllReportCardsShell($academicPeriodId, $reportCardId, $institutionId = null, $institutionClassId = null)
+    private function triggerGenerateReportCardCommand($academicPeriodId, $reportCardId, $institutionId = null, $institutionClassId = null)
     {
-        $SystemProcesses = TableRegistry::getTableLocator()->get('SystemProcesses');
-        $runningProcess = $SystemProcesses->getRunningProcesses($this->getRegistryAlias());//POCOR-8551
+        //Log::debug('@ClassesProfilesTable::triggerGenerateReportCardCommand ENTRY academicPeriodId=' . $academicPeriodId . ' reportCardId=' . $reportCardId . ' institutionId=' . ($institutionId ?? 'NULL') . ' institutionClassId=' . ($institutionClassId ?? 'NULL')); //[TEMP-LOG]
 
+        $SystemProcesses = TableRegistry::getTableLocator()->get('SystemProcesses');
+        $ClassProfileProcesses = TableRegistry::getTableLocator()->get('ReportCard.ClassProfileProcesses');
+        $today = FrozenTime::now();
+
+        //POCOR-9598: start — reset class_profile_processes queue records stuck in RUNNING for > 6 hours
+        $cutoff6h = clone($today);
+        $cutoff6h->subHours(24); //POCOR-9598: 24h window for large countries
+        $stuckQueueCount = $ClassProfileProcesses->find()
+            ->where([
+                $ClassProfileProcesses->aliasField('status') => $ClassProfileProcesses::RUNNING,
+                $ClassProfileProcesses->aliasField('created') . ' <' => $cutoff6h->format('Y-m-d H:i:s'),
+            ])
+            ->count();
+        //Log::debug('@ClassesProfilesTable::triggerGenerateReportCardCommand stuckQueueCount (RUNNING > 24h)=' . $stuckQueueCount . ' cutoff=' . $cutoff6h->format('Y-m-d H:i:s')); //[TEMP-LOG]
+        if ($stuckQueueCount > 0) {
+            $ClassProfileProcesses->updateAll(
+                ['status' => $ClassProfileProcesses::NEW_PROCESS],
+                [
+                    $ClassProfileProcesses->aliasField('status') => $ClassProfileProcesses::RUNNING,
+                    $ClassProfileProcesses->aliasField('created') . ' <' => $cutoff6h->format('Y-m-d H:i:s'),
+                ]
+            );
+            //Log::debug('@ClassesProfilesTable::triggerGenerateReportCardCommand reset ' . $stuckQueueCount . ' stuck queue records back to NEW_PROCESS'); //[TEMP-LOG]
+        }
+        //POCOR-9598: end
+
+        $runningProcess = $SystemProcesses->getRunningProcesses($this->getRegistryAlias()); //POCOR-8551
+
+        //Log::debug('@ClassesProfilesTable::triggerGenerateReportCardCommand runningProcessCount=' . count($runningProcess) . ' MAX_PROCESSES=' . self::MAX_PROCESSES . ' registryAlias=' . $this->getRegistryAlias()); //[TEMP-LOG]
+
+        //POCOR-9598: start — expire system_processes stuck RUNNING for > 30 min and re-query for fresh count
         foreach ($runningProcess as $key => $processData) {
             $systemProcessId = $processData['id'];
             $pId = !empty($processData['process_id']) ? $processData['process_id'] : 0;
@@ -965,13 +1047,20 @@ class ClassesProfilesTable extends ControllerActionTable
 
             $expiryDate = clone($createdDate);
             $expiryDate->addMinutes(30);
-            $today = FrozenTime::now();
+
+            //Log::debug('@ClassesProfilesTable::triggerGenerateReportCardCommand checking stale process systemProcessId=' . $systemProcessId . ' pId=' . $pId . ' createdDate=' . $createdDate->format('Y-m-d H:i:s') . ' expiryDate=' . $expiryDate->format('Y-m-d H:i:s') . ' expired=' . ($expiryDate < $today ? 'YES' : 'NO')); //[TEMP-LOG]
 
             if ($expiryDate < $today) {
+                //Log::debug('@ClassesProfilesTable::triggerGenerateReportCardCommand marking stale process ' . $systemProcessId . ' as COMPLETED and killing pid ' . $pId); //[TEMP-LOG]
                 $SystemProcesses->updateProcess($systemProcessId, FrozenTime::now(), $SystemProcesses::COMPLETED);
                 $SystemProcesses->killProcess($pId);
             }
         }
+        // Re-query after cleanup so the spawn decision uses the actual live count, not the pre-cleanup snapshot
+        $runningProcess = $SystemProcesses->getRunningProcesses($this->getRegistryAlias());
+        //POCOR-9598: end
+
+        //Log::debug('@ClassesProfilesTable::triggerGenerateReportCardCommand after stale check, freshRunningCount=' . count($runningProcess) . ' MAX_PROCESSES=' . self::MAX_PROCESSES . ' willSpawn=' . (count($runningProcess) <= self::MAX_PROCESSES ? 'YES' : 'NO')); //[TEMP-LOG]
 
         if (count($runningProcess) <= self::MAX_PROCESSES) {
             $processModel = $this->getRegistryAlias();//POCOR-8551
@@ -983,18 +1072,27 @@ class ClassesProfilesTable extends ControllerActionTable
 
             $params = json_encode($passArray);
 
-            $args = $processModel . " " . $params;
+            $args = escapeshellarg($processModel) . ' ' . escapeshellarg($params); //POCOR-9598: escapeshellarg prevents bash brace expansion splitting JSON on commas
 
-            $cmd = ROOT . DS . 'bin' . DS . 'cake GenerateAllClassProfiles '.$args;
-            $logs = ROOT . DS . 'logs' . DS . 'GenerateAllClassProfiles.log & echo $!';
+            $cmd = ROOT . DS . 'bin' . DS . 'cake generate_class_profile '.$args; //POCOR-9598: migrated from Shell to Command
+            $logs = ROOT . DS . 'logs' . DS . 'GenerateAllClassProfiles.log 2>&1 & echo $!'; //POCOR-9598: 2>&1 captures stderr (PHP fatal errors, bootstrap crashes)
             $shellCmd = $cmd . ' >> ' . $logs;
+
+            //Log::debug('@ClassesProfilesTable::triggerGenerateReportCardCommand SPAWNING cmd=' . $shellCmd); //[TEMP-LOG]
+
             try {
                 $pid = exec($shellCmd);
+                //Log::debug('@ClassesProfilesTable::triggerGenerateReportCardCommand process spawned with pid=' . $pid); //[TEMP-LOG]
                 Log::write('debug', $shellCmd);
             } catch(\Exception $ex) {
+                Log::error('@ClassesProfilesTable::triggerGenerateReportCardCommand exception when spawning: ' . $ex->getMessage());
                 Log::write('error', __METHOD__ . ' exception when generate all report cards : '. $ex);
             }
+        } else {
+            //Log::debug('@ClassesProfilesTable::triggerGenerateReportCardCommand NOT spawning, reached MAX_PROCESSES=' . self::MAX_PROCESSES); //[TEMP-LOG]
         }
+
+        //Log::debug('@ClassesProfilesTable::triggerGenerateReportCardCommand EXIT'); //[TEMP-LOG]
     }
 
     private function getFile($phpResourceFile) {
@@ -1007,7 +1105,7 @@ class ClassesProfilesTable extends ControllerActionTable
         return $file;
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize=true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize=true)
     {
         if ($field == 'institution_name') {
             return __('Institution Name');

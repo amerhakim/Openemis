@@ -231,8 +231,12 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
                             userSvc.getStartDateFromAcademicPeriod({academic_period_id: academicPeriod}).then((response) => {
                                     const startDateRangeResponse = response;
                                     const {start_date, end_date} = startDateRangeResponse.data[0];
-                                    userCtrl.currentAcademicPeriodStartDate = userSvc.formatDate(start_date);
-                                    userCtrl.currentAcademicPeriodEndDate = userSvc.formatDate(end_date);
+                                userSvc.formatDate(start_date).then(function(formattedDate) {
+                                    userCtrl.currentAcademicPeriodStartDate = formattedDate;
+                                });
+                                userSvc.formatDate(end_date).then(function(formattedDate) {
+                                    userCtrl.currentAcademicPeriodEndDate = formattedDate;
+                                });
                                 }
                             );
                             break; // Exit the loop once the current period is found
@@ -506,6 +510,19 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
                                     preferred_name: selectedUserData.preferred_name,
                                     date_of_birth: selectedUserData.date_of_birth,
                                 });
+                            } else if (externalSearchSourceName === 'Seychelles Civil Status') { // POCOR-9481
+                                Object.assign(data, {
+                                    gender_id: data['gender_id'],
+                                    gender: data['gender'],
+                                    first_name: data['first_name'],
+                                    last_name: data['last_name'],
+                                    name: data['full_name'],
+                                    date_of_birth: data['date_of_birth'],
+                                    nationality_id: data['nationality_id'],
+                                    nationality: data['nationality'],
+                                    identity_type: selectedUserData.identity_type_name,
+                                    identity_type_id: scope.selectedUserData.identity_type_id
+                                });
                             } else {
                                 Object.assign(data, {
                                     gender_id: data['gender.id'],
@@ -774,10 +791,14 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
             userCtrl.getEducationGrades();
 
             const startDatePicker2 = angular.element(document.getElementById('Student_start_date'));
-            startDatePicker2.datepicker("setStartDate", userSvc.formatDate(start_date));
-            startDatePicker2.datepicker("setEndDate", userSvc.formatDate(end_date));
+            userSvc.formatDate(start_date).then(function(formattedDate) {
+                startDatePicker2.datepicker("setStartDate", formattedDate);
+            });
+            userSvc.formatDate(end_date).then(function(formattedDate) {
+                startDatePicker2.datepicker("setEndDate", formattedDate);
+                selectedUserData.endDate = formattedDate;
+            });
 
-            selectedUserData.endDate = userSvc.formatDate(end_date);
         } catch (error) {
             console.error(error);
         }
@@ -834,7 +855,10 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
 
         userCtrl.getClasses();
 
-        const formattedDateOfBirth = userSvc.formatDate(date_of_birth);
+        var formattedDateOfBirth = date_of_birth;
+        userSvc.formatDate(date_of_birth).then(function(formattedDate) {
+            formattedDateOfBirth = formattedDate;
+        });
 
         if (education_grade_id !== undefined && formattedDateOfBirth !== undefined && academic_period_id !== undefined) {
             const params = {
@@ -924,7 +948,9 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
             switch (userCtrl.step) {
                 case 'internal_search': {
                     if (userCtrl.selectedUserData.date_of_birth) {
-                        userCtrl.selectedUserData.date_of_birth = userSvc.formatDate(userCtrl.selectedUserData.date_of_birth);
+                        userSvc.formatDate(userCtrl.selectedUserData.date_of_birth).then(function(formattedDate) {
+                            userCtrl.selectedUserData.date_of_birth = formattedDate;
+                        });
                     }
                     // userCtrl.selectedUserData.date_of_birth = userSvc.formatDate(userCtrl.selectedUserData.date_of_birth);
                     userCtrl.step = 'user_details';
@@ -1198,6 +1224,18 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
         userCtrl.unsetAllErrors();
         let hasError = false;
         const userData = userCtrl.selectedUserData;
+        // POCOR-9427 start
+        const setError = (field, message) => {
+            userCtrl.error[field] = message;
+            hasError = true;
+        };
+        const user_exists = await checkUserAlreadyExistByIdentity();
+        if(!userCtrl.isInternalSearchSelected && user_exists){
+            // setError('identity_type_id', 'User already exist with this identity type');
+            setError('identity_number', 'User already exist with this identity');
+            // setError('nationality_id', 'User already exist with this nationality');
+        }
+        // POCOR-9427 end
         if (!userCtrl.nationalitySkipped &&
             userCtrl.nationalitiesRequired === 'required' &&
             !userData.nationality_id) {
@@ -1714,8 +1752,12 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
             userSvc.getStartDateFromAcademicPeriod({academic_period_id: academicPeriod}).then((response) => {
                     const startDateRangeResponse = response;
                     const {start_date, end_date} = startDateRangeResponse.data[0];
-                    userCtrl.selectedUserData.startDate = userSvc.formatDate(start_date);
-                    userCtrl.selectedUserData.endDate = userSvc.formatDate(end_date);
+                    userSvc.formatDate(start_date).then(function (formattedDate) {
+                        userCtrl.selectedUserData.startDate = formattedDate;
+                    });
+                    userSvc.formatDate(end_date).then(function (formattedDate) {
+                        userCtrl.selectedUserData.endDate = formattedDate;
+                    });
                 }
             );
         } else {
@@ -2277,7 +2319,7 @@ function InstitutionStudentController($location, $q, $scope, $window, $filter, U
             userCtrl.message = '';
             userCtrl.isIdentityUserExist = false;
         }
-        /*  return result.data.user_exist === 1; */
+        return result.data.user_exist === 1;
     }
 
 

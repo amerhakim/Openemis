@@ -853,19 +853,31 @@ class UsersController extends AppController
     public function logout($username = null)
     {
         if ($this->request->is('get')) {
-            $username = empty($username) ? $this->Auth->user()['username'] : $username;
-            //POCOR-6953 start
-            $body = array();
-            $body = [
-                "username" => $username,
-            ];
-            //POCOR-6953 end
+            $authUser = $this->Auth->user();
+            $username = $authUser['username'] ?? $username ?? null;
+
             $SecurityUserSessions = TableRegistry::getTableLocator()->get('SSO.SecurityUserSessions');
             $SecurityUserSessions->deleteEntries($username);
-            $Webhooks = TableRegistry::getTableLocator()->get('Webhook.Webhooks');
+            $body = [
+                'username'     => $username,
+                'openemis_no'  => $authUser['openemis_no'] ?? null,
+                'ip'           => $this->request->clientIp(),
+                'logout_time'  => date('Y-m-d H:i:s'),
+            ];
 
-            if ($this->Auth->user()) {
-                $Webhooks->triggerShell('logout', ['username' => $username], $body);
+            // POCOR-9257: Queue logout webhook for async processing
+            try {
+                $Webhooks = TableRegistry::getTableLocator()->get('Configuration.ConfigWebhooks');
+                $WebhookQueue = TableRegistry::getTableLocator()->get('Alert.WebhookQueue'); //POCOR-9257: moved to Alert plugin
+                $user = $Webhooks->resolveCurrentUser();
+                $result = $WebhookQueue->queueWebhook('logout', $body, $user);
+                if ($result) {
+                    // Log::debug("[UsersController::logout] ✓ Queued webhook for logout event");
+                } else {
+                    Log::warning("[UsersController::logout] Failed to queue logout webhook");
+                }
+            } catch (\Throwable $e) {
+                Log::error("[UsersController::logout] Exception while queueing webhook: " . $e->getMessage());
             }
 
             return $this->redirect($this->Auth->logout());
@@ -1045,9 +1057,16 @@ class UsersController extends AppController
             $params = $process['params'];
             $eventName = $process['callable_event'];
             $executedCount = $process['executed_count'];
-            $modelTable = TableRegistry::getTableLocator()->get($model);
-            if (!empty($eventName)) {
-                $event = $modelTable->dispatchEvent('Shell.' . $eventName, [$id, $executedCount, $params]);
+            try {
+                $modelTable = TableRegistry::getTableLocator()->get($model);
+
+                if (!empty($eventName)) {
+                    $event = $modelTable->dispatchEvent('Shell.' . $eventName, [$id, $executedCount, $params]);
+                }
+            } catch (\Cake\Core\Exception\MissingTableClassException $e) {
+                Log::warning("⚠️ Model table '$model' not found: " . $e->getMessage());
+            } catch (\Exception $e) {
+                Log::error("❌ Unexpected error loading model '$model': " . $e->getMessage());
             }
         }
     }

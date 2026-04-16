@@ -5,7 +5,7 @@ use ArrayObject;
 
 use Cake\ORM\Query;
 use Cake\ORM\Entity;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Network\Request;
 use Cake\Validation\Validator;
 use App\Model\Table\ControllerActionTable;
@@ -25,10 +25,20 @@ class EducationSystemsTable extends ControllerActionTable
             $controllerActionBehavior = $this->behaviors()->get('ControllerAction');
             $controllerActionBehavior->setConfig(['actions' => ['reorder' => false]]);
         }
+        $this->addBehavior('Configuration.CallWebhook', // POCOR-9403
+            [
+                'entity_create' => 'education_system_create',
+                'entity_delete' => 'education_system_delete',
+                'entity_update' => 'education_system_update',
+                'table_alias' => 'Education.EducationSystems',
+                'contain' => []
+            ]
+        ); // for webhook
     }
     //POCOR-5696 start
     public function setupFields(Entity $entity)
     {
+
         if($this->request->getParam('action') == 'CopySystems'){
     		$this->field('start_year', ['type' => 'select', 'entity' => $entity,'attr' => ['label' => __('From Academic Period')]]);
     		$this->field('education_system_id', ['type' => 'select', 'entity' => $entity,'attr' => ['label' => __('From Education System')]]);
@@ -55,12 +65,12 @@ class EducationSystemsTable extends ControllerActionTable
 	    return $validator;
     }
     //POCOR-5696 ends
-    public function viewAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function viewAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
     	$this->setupFields($entity);
     }
 
-    public function addEditAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function addEditAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         $this->setupFields($entity);
     }
@@ -80,8 +90,8 @@ class EducationSystemsTable extends ControllerActionTable
     }
 
     //added academic filter on systme listing
-    public function indexBeforeQuery(Event $event, Query $query, ArrayObject $extra)
-    { 
+    public function indexBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
+    {
         //$serverRequest = $this->request;
         if($this->request->getParam('action') != 'CopySystems'){
         	$academicPeriodOptions = $this->AcademicPeriods->getYearList(['isEditable' => true]);
@@ -94,7 +104,7 @@ class EducationSystemsTable extends ControllerActionTable
         }
 
         // Start POCOR-5188
-		$is_manual_exist = $this->getManualUrl('Administration','Education Systems','Education');       
+		$is_manual_exist = $this->getManualUrl('Administration','Education Systems','Education');
 		if(!empty($is_manual_exist)){
 			$btnAttr = [
 				'class' => 'btn btn-xs btn-default icon-big',
@@ -114,7 +124,7 @@ class EducationSystemsTable extends ControllerActionTable
 		// End POCOR-5188
     }
     //POCOR-5696 start
-    public function indexBeforeAction(Event $event, ArrayObject $extra) {
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra) {
         // from onUpdateToolbarButtons
         $btnAttr = [
             'class' => 'btn btn-xs btn-default icon-big',
@@ -149,7 +159,7 @@ class EducationSystemsTable extends ControllerActionTable
     }
     //POCOR-5696 ends
 
-    public function addBeforeAction(Event $event, ArrayObject $extra)
+    public function addBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         if($this->request->getParam('action') == 'CopySystems'){
             $extra['toolbarButtons']['back']['url']['action'] = 'Systems';
@@ -157,7 +167,7 @@ class EducationSystemsTable extends ControllerActionTable
     }
 
     //updating type of academic period
-    public function onUpdateFieldAcademicPeriodId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldAcademicPeriodId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
     	if ($action == 'add' || $action == 'edit') {
             if ($action == 'add') {
@@ -186,7 +196,7 @@ class EducationSystemsTable extends ControllerActionTable
         return $systemOptions;
     }
     //POCOR-5696 start
-    public function onUpdateFieldStartYear(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldStartYear(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
     	if($this->request->getParam('action') == 'CopySystems'){
             if ($action == 'add') {
@@ -200,7 +210,7 @@ class EducationSystemsTable extends ControllerActionTable
         return $attr;
     }
 
-    public function addEditOnChangeEducationSystemId(Event $event, Entity $entity, ArrayObject $data, ArrayObject $options)
+    public function addEditOnChangeEducationSystemId(EventInterface $event, Entity $entity, ArrayObject $data, ArrayObject $options)
     {
         $request = $this->request;
         unset($request->getQuery['education_system_id']);
@@ -220,7 +230,7 @@ class EducationSystemsTable extends ControllerActionTable
 
     }
 
-    public function onUpdateFieldEducationSystemId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldEducationSystemId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
     	if($this->request->getParam('action') == 'CopySystems'){
             if ($action == 'add') {
@@ -230,8 +240,8 @@ class EducationSystemsTable extends ControllerActionTable
             	}else{
             		$selectedPeriod = $this->AcademicPeriods->getCurrent();
             	}
-            	$AcademicPeriods = TableRegistry::get('AcademicPeriod.AcademicPeriods');
-            	$educationSytems = TableRegistry::get('Education.EducationSystems');
+            	$AcademicPeriods = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
+            	$educationSytems = TableRegistry::getTableLocator()->get('Education.EducationSystems');
                 $educationSytemsList = $educationSytems
 							    ->find()
 							    ->select([	$educationSytems->aliasField('id'),
@@ -263,7 +273,7 @@ class EducationSystemsTable extends ControllerActionTable
         return $attr;
     }
 
-    public function afterSave(Event $event, Entity $entity, ArrayObject $options)
+    public function afterSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         $session = $this->request->getSession();
     	if ($entity->isNew()) {
@@ -276,13 +286,13 @@ class EducationSystemsTable extends ControllerActionTable
 
         //get all education level data from copied education level id
         if(!empty($entity->education_system_id)) {
-            $education_levels = TableRegistry::get('Education.EducationLevels');
+            $education_levels = TableRegistry::getTableLocator()->get('Education.EducationLevels');
             $educationLevelsData = $education_levels
                                     ->find()
                                     ->where([$education_levels->aliasField('education_system_id') => $entity->education_system_id])
                                     ->All()
                                     ->toArray();
-            
+
             if(!empty($educationLevelsData)){
                 $level_data_arr = [];
                 $cycle_data_arr = [];
@@ -304,10 +314,10 @@ class EducationSystemsTable extends ControllerActionTable
                     //insert level data
                     $newLevelEntites = $education_levels->newEntity($level_data_arr[$level_key]);
                     $level_result = $education_levels->save($newLevelEntites);
-                    
+
                     if(!empty($level_result)){
                         //cycle data
-                        $education_cycles = TableRegistry::get('Education.EducationCycles');
+                        $education_cycles = TableRegistry::getTableLocator()->get('Education.EducationCycles');
                         $educationCyclesData = $education_cycles
                                                 ->find()
                                                 ->where([$education_cycles->aliasField('education_level_id') => $level_val['id']])
@@ -330,7 +340,7 @@ class EducationSystemsTable extends ControllerActionTable
 
                                 if(!empty($cycle_result)){
                                     //programmes data
-                                    $education_programmes = TableRegistry::get('Education.EducationProgrammes');
+                                    $education_programmes = TableRegistry::getTableLocator()->get('Education.EducationProgrammes');
                                     $educationProgrammesData = $education_programmes
                                                                 ->find()
                                                                 ->where([$education_programmes->aliasField('education_cycle_id') => $cycle_val['id']])
@@ -355,7 +365,7 @@ class EducationSystemsTable extends ControllerActionTable
                                             if(!empty($program_result)){
                                                 //POCOR-6053 starts
                                                 //next programmes data
-                                                $EducationProgrammesNextProgrammesTable = TableRegistry::get('Education.EducationProgrammesNextProgrammes');
+                                                $EducationProgrammesNextProgrammesTable = TableRegistry::getTableLocator()->get('Education.EducationProgrammesNextProgrammes');
                                                 $nextProgrammesData = $EducationProgrammesNextProgrammesTable->find()
                                                                         ->where([$EducationProgrammesNextProgrammesTable->aliasField('education_programme_id') => $prog_val['id']])
                                                                         ->toArray();
@@ -365,7 +375,7 @@ class EducationSystemsTable extends ControllerActionTable
                                                     $nextProgramme_data_arr[$level_key][$cycle_key][$prog_key][$nextProgramekey]['id'] = Text::uuid();
                                                         $nextProgramme_data_arr[$level_key][$cycle_key][$prog_key][$nextProgramekey]['education_programme_id'] = $program_result->id;
                                                     $nextProgramme_data_arr[$level_key][$cycle_key][$prog_key][$nextProgramekey]['next_programme_id'] = $value['next_programme_id'];
-                                                    
+
                                                         //insert next programmes data
                                                         $newNextProgramEntites = $EducationProgrammesNextProgrammesTable->newEntity($nextProgramme_data_arr[$level_key][$cycle_key][$prog_key][$nextProgramekey]);
                                                         $nextProgramResult = $EducationProgrammesNextProgrammesTable->save($newNextProgramEntites);
@@ -373,7 +383,7 @@ class EducationSystemsTable extends ControllerActionTable
                                                 }
                                                 //POCOR-6053 ends
                                                 //grades data
-                                                $education_grades = TableRegistry::get('Education.EducationGrades');
+                                                $education_grades = TableRegistry::getTableLocator()->get('Education.EducationGrades');
                                                 $educationGradesData = $education_grades
                                                                             ->find()
                                                                             ->where([$education_grades->aliasField('education_programme_id') => $prog_val['id']])
@@ -398,7 +408,7 @@ class EducationSystemsTable extends ControllerActionTable
 
                                                         if(!empty($grade_result)){
                                                             //grades subject data
-                                                            $education_grades_subjects = TableRegistry::get('Education.EducationGradesSubjects');
+                                                            $education_grades_subjects = TableRegistry::getTableLocator()->get('Education.EducationGradesSubjects');
                                                             $educationGradesSubjects = $education_grades_subjects
                                                                                         ->find()
                                                                                         ->where([$education_grades_subjects->aliasField('education_grade_id') => $grade_val['id']])
@@ -409,6 +419,7 @@ class EducationSystemsTable extends ControllerActionTable
                                                                 foreach ($educationGradesSubjects as $sub_key => $sub_val) {
 
                                                                     $sub_data_arr[$level_key][$cycle_key][$prog_key][$grade_key][$sub_key]['id'] = Text::uuid();
+                                                                    $sub_data_arr[$level_key][$cycle_key][$prog_key][$grade_key][$sub_key]['requirement'] = $sub_val['requirement']; // POCOR-9354
                                                                     $sub_data_arr[$level_key][$cycle_key][$prog_key][$grade_key][$sub_key]['hours_required'] = $sub_val['hours_required'];
                                                                     $sub_data_arr[$level_key][$cycle_key][$prog_key][$grade_key][$sub_key]['visible'] = $sub_val['visible'];
                                                                     $sub_data_arr[$level_key][$cycle_key][$prog_key][$grade_key][$sub_key]['auto_allocation'] = $sub_val['auto_allocation'];
@@ -433,11 +444,11 @@ class EducationSystemsTable extends ControllerActionTable
                         } // if educationCyclesData
                     }//level ends
                 }
-            } //if educationLevelsData 
+            } //if educationLevelsData
         }
 
         /*POCOR-6544 starts*/
-        $EducationProgrammes = TableRegistry::get('Education.EducationProgrammes');
+        $EducationProgrammes = TableRegistry::getTableLocator()->get('Education.EducationProgrammes');
         $academic_period_id = $entity->academic_period_id;
         $getNextProgrammeData = $EducationProgrammes->find()
                                 ->contain(['EducationCycles.EducationLevels.EducationSystems'])
@@ -448,13 +459,13 @@ class EducationSystemsTable extends ControllerActionTable
         $nextProgramme_arr = [];
         if (!empty($getNextProgrammeData)) {
             foreach ($getNextProgrammeData as $k => $val) {
-                $nextProgrammes = TableRegistry::get('Education.EducationProgrammesNextProgrammes');
+                $nextProgrammes = TableRegistry::getTableLocator()->get('Education.EducationProgrammesNextProgrammes');
                 $nextProgrammesData = $nextProgrammes->find()->where([
                                         $nextProgrammes->aliasField('education_programme_id') => $val->id
                                     ])->toArray();
                 $nextIds = [];
                 if (!empty($nextProgrammesData)) {
-                    foreach ($nextProgrammesData as $next_programme_key => $next_programme_value) { 
+                    foreach ($nextProgrammesData as $next_programme_key => $next_programme_value) {
                         $nextIds[] = $next_programme_value->next_programme_id;
                     }
                     $allData = $EducationProgrammes->find()
@@ -490,70 +501,14 @@ class EducationSystemsTable extends ControllerActionTable
                     $nextProgrammes->deleteAll([
                             $nextProgrammes->aliasField('education_programme_id') => $val->id,
                             $nextProgrammes->aliasField('next_programme_id IN') => $nextIds,
-                        ]);  
+                        ]);
                 }
             }
         }
-        /*POCOR-6544 ends*/    		
-		// Webhook Education Structure System create starts
-		//POCOR-6085 starts
-		if($entity->isNew()) {
 
-			$educationStructure = [
-				'education_system_id' =>$entity->id,
-				'education_system_name' =>$entity->name,
-				'academic_period_id' =>$entity->academic_period_id
-			];
-
-			/*$Webhooks = TableRegistry::get('Webhook.Webhooks');
-			if ($this->Auth->user()) {
-				$Webhooks->triggerShell('education_structure_system_create', [], $educationStructure);
-			}*/
-		}
-		
-		//POCOR-6085 ends
-		// Webhook Education Structure System create ends
-
-		// POCOR-6086 starts
-		 //webhook education structure system update starts
-		 if(!$entity->isNew()) {
-            $body = array();
-            $educationUpdateArray = [
-				'education_system_id' =>$entity->id,
-				'education_system_name' =>$entity->name,
-				'visible' =>$entity->visible,
-				'academic_period_id' =>$entity->academic_period_id
-            ];
-            /*$Webhooks = TableRegistry::get('Webhook.Webhooks');
-            if ($this->Auth->user()) {
-                $Webhooks->triggerShell('education_structure_system_update', [], $educationUpdateArray);
-            }*/
-        }
-		// POCOR-6086 ends
-
-        // webhook education structure system update ends
     }
 
-    //POCOR-5696 ends
-
-    public function afterDelete(Event $event, Entity $entity, ArrayObject $options)
-    {
-        // Webhook Education Structure System Delete -- Starts
-       //POCOR-6087 starts
-        $body = array();
-        $deleteBodyArray = [
-            'education_system_id' => $entity->id
-        ];
-
-        /*$Webhooks = TableRegistry::get('Webhook.Webhooks');
-        if($this->Auth->user()){
-            $Webhooks->triggerShell('education_structure_system_delete', [], $deleteBodyArray);
-        }*/
-		//POCOR-6087 ends
-        // Webhook Education Structure System Delete  -- Ends
-    }
-
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize=true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize=true)
     {
         if ($field == 'academic_period_id') {
             return __('Academic Period');
@@ -579,25 +534,25 @@ class EducationSystemsTable extends ControllerActionTable
             return parent::onGetFieldLabel($event, $module, $field, $language, $autoHumanize);
         }
     }
-    public function beforeSave(Event $event, Entity $entity, ArrayObject $options)
+    public function beforeSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         $connection = $this->getConnection();
         $connection->getDriver()->enableAutoQuoting();
     }
 
-    public function beforeDelete(Event $event, Entity $entity)
+    public function beforeDelete(EventInterface $event, Entity $entity)
     {
         $connection = $this->getConnection();
         $connection->getDriver()->enableAutoQuoting();
     }
 
     // POCOR-8507
-    public function onBeforeDelete(Event $event, Entity $entity, ArrayObject $extra) {
+    public function onBeforeDelete(EventInterface $event, Entity $entity, ArrayObject $extra) {
         if ($this->hasAssociatedRecords($this, $entity, $extra)) {
             $this->Alert->error('general.delete.restrictDeleteBecauseAssociation', ['reset' => true]);
             $event->stopPropagation();
             return $this->controller->redirect($this->url('remove'));
-        } 
+        }
     }
 
 }

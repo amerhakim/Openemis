@@ -3,8 +3,9 @@ namespace Staff\Model\Table;
 
 use ArrayObject;
 use App\Model\Table\ControllerActionTable;
+use Cake\Datasource\EntityInterface;
 use Cake\Validation\Validator;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\ORM\TableRegistry;
 use Cake\ORM\Query;
 use Cake\ORM\Entity;
@@ -18,8 +19,24 @@ class SalariesTable extends ControllerActionTable
         parent::initialize($config);
 
         $this->belongsTo('Users', ['className' => 'User.Users', 'foreignKey' => 'staff_id']);
-        $this->hasMany('SalaryAdditions', ['className' => 'Staff.StaffSalaryTransactions', 'dependent' => true, 'cascadeCallbacks' => true]);
-        $this->hasMany('SalaryDeductions', ['className' => 'Staff.StaffSalaryTransactions', 'dependent' => true, 'cascadeCallbacks' => true]);
+        //POCOR-9584: Load all transactions - filtering will happen in addEditBeforePatch based on type_id
+        $this->hasMany('SalaryAdditions', [
+            'className' => 'Staff.StaffSalaryTransactions',
+            'foreignKey' => 'staff_salary_id', // <-- put your real FK here
+            'conditions' => ['SalaryAdditions.salary_addition_type_id IS NOT' => null],
+            'dependent' => true,
+            'saveStrategy' => 'replace',
+            'cascadeCallbacks' => true,
+        ]);
+
+        $this->hasMany('SalaryDeductions', [
+            'className' => 'Staff.StaffSalaryTransactions',
+            'foreignKey' => 'staff_salary_id', // <-- same FK
+            'conditions' => ['SalaryDeductions.salary_deduction_type_id IS NOT' => null],
+            'dependent' => true,
+            'saveStrategy' => 'replace',
+            'cascadeCallbacks' => true,
+        ]);
         $this->hasMany('SalaryTransactions', ['className' => 'Staff.StaffSalaryTransactions', 'dependent' => true, 'cascadeCallbacks' => true]);
         $this->addBehavior('Import.ImportLink', ['import_model' => 'ImportSalaries']);
 
@@ -43,7 +60,7 @@ class SalariesTable extends ControllerActionTable
         return $events;
     }
 
-    public function onExcelBeforeQuery(Event $event, ArrayObject $settings, Query $query)
+    public function onExcelBeforeQuery(EventInterface $event, ArrayObject $settings, Query $query)
     {
         if (!empty($this->staffId)) {
             $query->contain(['Users'])
@@ -52,7 +69,7 @@ class SalariesTable extends ControllerActionTable
         }
     }
 
-    public function onExcelUpdateFields(Event $event, ArrayObject $settings, ArrayObject $fields)
+    public function onExcelUpdateFields(EventInterface $event, ArrayObject $settings, ArrayObject $fields)
     {
         $newFields[] = [
             'key' => 'Salaries.staff_id',
@@ -113,7 +130,7 @@ class SalariesTable extends ControllerActionTable
         $fields->exchangeArray($newFields);
     }
 
-    public function beforeAction(Event $event, ArrayObject $extra)
+    public function beforeAction(EventInterface $event, ArrayObject $extra)
     {
         //$session = $this->Session;
         //if ($session->check('Staff.Staff.id')) {
@@ -124,7 +141,7 @@ class SalariesTable extends ControllerActionTable
         $this->fields['net_salary']['attr'] = array('data-compute-target' => 'true', 'readonly' => true);
 
         if($this->request->getAttribute('params')['controller'] == 'Staff'){
-            $is_manual_exist = $this->getManualUrl('Personal','Salaries','Staff - Finance');       
+            $is_manual_exist = $this->getManualUrl('Personal','Salaries','Staff - Finance');
             if(!empty($is_manual_exist)){
                 $btnAttr = [
                     'class' => 'btn btn-xs btn-default icon-big',
@@ -133,7 +150,7 @@ class SalariesTable extends ControllerActionTable
                     'escape' => false,
                     'target'=>'_blank'
                 ];
-        
+
                 $helpBtn['url'] = $is_manual_exist['url'];
                 $helpBtn['type'] = 'button';
                 $helpBtn['label'] = '<i class="fa fa-question-circle"></i>';
@@ -141,8 +158,8 @@ class SalariesTable extends ControllerActionTable
                 $helpBtn['attr']['title'] = __('Help');
                 $extra['toolbarButtons']['help'] = $helpBtn;
             }
-        }elseif($this->request->getAttribute('params')['controller'] == 'Directories'){ 
-            $is_manual_exist = $this->getManualUrl('Directory','Salary List','Staff - Finance');       
+        }elseif($this->request->getAttribute('params')['controller'] == 'Directories'){
+            $is_manual_exist = $this->getManualUrl('Directory','Salary List','Staff - Finance');
             if(!empty($is_manual_exist)){
                 $btnAttr = [
                     'class' => 'btn btn-xs btn-default icon-big',
@@ -151,7 +168,7 @@ class SalariesTable extends ControllerActionTable
                     'escape' => false,
                     'target'=>'_blank'
                 ];
-        
+
                 $helpBtn['url'] = $is_manual_exist['url'];
                 $helpBtn['type'] = 'button';
                 $helpBtn['label'] = '<i class="fa fa-question-circle"></i>';
@@ -166,74 +183,37 @@ class SalariesTable extends ControllerActionTable
         $this->field('staff_id', ['type' => 'hidden', 'value' => $data['staff_id']]);
     }
 
-    public function beforeSave(Event $event, Entity $entity, ArrayObject $options)
+    public function beforeSave(EventInterface $event, EntityInterface $entity, ArrayObject $options)
     {
         $totalAddition = 0;
         $totalDeduction = 0;
 
-        $SalaryAdditions = TableRegistry::get('Staff.SalaryAdditions');
-        $present = [];
+        // --- ADDITIONS ---
         if ($entity->has('salary_additions')) {
-            foreach ($entity->salary_additions as $key => $value) {
-                if ($value->has('amount')) {
-                    $totalAddition += $value->amount;
-                }
-                if ($value->has($SalaryAdditions->getPrimaryKey())) {
-                    $present[] = $value->{$SalaryAdditions->getPrimaryKey()};
+            foreach ((array)$entity->salary_additions as $item) {
+                if ($item && $item->has('amount')) {
+                    $totalAddition += (float)$item->amount;
                 }
             }
         }
-        if(!empty($entity->id)){
-            $deleteOptions = [
-                'staff_salary_id' => $entity->id,
-            ];
-        }
-        if (!empty($present)) {
-            $deleteOptions[$SalaryAdditions->getPrimaryKey().' NOT IN'] = $present;
-        }
-        $SalaryAdditions->deleteAll($deleteOptions);
 
-        $SalaryDeductions = TableRegistry::get('Staff.SalaryDeductions');
-        $present = [];
+        // --- DEDUCTIONS ---
         if ($entity->has('salary_deductions')) {
-            foreach ($entity->salary_deductions as $key => $value) {
-                if ($value->has('amount')) {
-                    $totalDeduction += $value->amount;
-                }
-                if ($value->has($SalaryDeductions->getPrimaryKey())) {
-                    $present[] = $value->{$SalaryDeductions->getPrimaryKey()};
+            foreach ((array)$entity->salary_deductions as $item) {
+                if ($item && $item->has('amount')) {
+                    $totalDeduction += (float)$item->amount;
                 }
             }
         }
-        if(!empty($entity->id)){
-            $deleteOptions = [
-                'staff_salary_id' => $entity->id,
-            ];
-        }
-        if (!empty($present)) {
-            $deleteOptions[$SalaryDeductions->getPrimaryKey().' NOT IN'] = $present;
-        }
-        $SalaryDeductions->deleteAll($deleteOptions);
 
-        $data = ['additions' => $totalAddition, 'deductions' => $totalDeduction];
-
-        $entity = $this->patchEntity($entity, $data);
-    }
-
-    public function addEditBeforePatch(Event $event, Entity $entity, ArrayObject $data, ArrayObject $options, ArrayObject $extra)
-    {
-        if (array_key_exists($this->getAlias(), $data)) {
-            if (!array_key_exists('salary_additions', $data[$this->getAlias()])) {
-                $data[$this->getAlias()]['salary_additions'] = [];
-            }
-            if (!array_key_exists('salary_deductions', $data[$this->getAlias()])) {
-                $data[$this->getAlias()]['salary_deductions'] = [];
-            }
-        }
+        // Set totals directly (do NOT patchEntity here)
+        $entity->additions = $totalAddition;
+        $entity->deductions = $totalDeduction;
     }
 
 
-    public function indexBeforeAction(Event $event, ArrayObject $extra)
+
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->fields['gross_salary']['type'] = 'float';
         $this->fields['net_salary']['type'] = 'float';
@@ -243,47 +223,28 @@ class SalariesTable extends ControllerActionTable
         $this->setFieldOrder(['salary_date', 'gross_salary', 'additions', 'deductions', 'net_salary']);
     }
 
-    public function indexBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function indexBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
         $query->order($this->aliasField('salary_date DESC'));
     }
 
-    public function editBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function editBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
-        //$paramsPass = $this->paramsDecode($this->ControllerAction->getParam('Pass')[1]);cakephp 3
-        $paramsPass = $this->paramsDecode($this->request->getParam('pass.1'));
-        $SalaryTransactions = TableRegistry::get('Staff.StaffSalaryTransactions');
-        $findData = $SalaryTransactions->find()
-                    ->select([
-                      $SalaryTransactions->aliasField('salary_addition_type_id'),
-                      $SalaryTransactions->aliasField('salary_deduction_type_id')   
-                    ])
-                    ->where([$SalaryTransactions->aliasField('staff_salary_id') => $paramsPass['id']])->toArray();
-        
-        $addition  = $deduction = []; 
-        if (!empty($findData)) {
-            foreach ($findData as $key => $value) {
-               $addition[] = $value->salary_addition_type_id;
-               $deduction[] = $value->salary_deduction_type_id;        
+        //POCOR-9584: Load both relationships with conditions to filter additions vs deductions
+        error_log('[POCOR-9584] editBeforeQuery - Loading relationships with conditions');
+        $query->contain([
+            'SalaryAdditions' => function(Query $q) {
+                error_log('[POCOR-9584] editBeforeQuery - Building SalaryAdditions query');
+                return $q;
+            },
+            'SalaryDeductions' => function(Query $q) {
+                error_log('[POCOR-9584] editBeforeQuery - Building SalaryDeductions query');
+                return $q;
             }
-            if (!empty($addition[0]) && empty($deduction[1])) {
-                $query->contain([
-                    'SalaryAdditions'
-                ]);
-            } elseif (empty($addition[0]) && !empty($deduction[1])) {
-                $query->contain([
-                    'SalaryDeductions'
-                ]);
-            } else {
-                $query->contain([
-                    'SalaryAdditions',
-                    'SalaryDeductions'
-                ]);    
-            }
-        }
+        ]);
     }
 
-    public function addEditBeforeAction(Event $event, ArrayObject $extra)
+    public function addEditBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->fields['additions']['visible'] = false;
         $this->fields['deductions']['visible'] = false;
@@ -299,8 +260,8 @@ class SalariesTable extends ControllerActionTable
         //$this->fields['net_salary']['attr']['min'] = 0.00;
         $this->fields['net_salary']['attr']['onkeyup'] = 'jsForm.compute(this)';
 
-        $SalaryAdditionType = TableRegistry::get('Staff.SalaryAdditionTypes')->getList();
-        $SalaryDeductionType = TableRegistry::get('Staff.SalaryDeductionTypes')->getList();
+        $SalaryAdditionType = TableRegistry::getTableLocator()->get('Staff.SalaryAdditionTypes')->getList();
+        $SalaryDeductionType = TableRegistry::getTableLocator()->get('Staff.SalaryDeductionTypes')->getList();
 
         $this->field('addition_set', [
             'type' => 'element',
@@ -322,7 +283,7 @@ class SalariesTable extends ControllerActionTable
         $this->setFieldOrder(['salary_date', 'gross_salary', 'net_salary', 'addition_set', 'deduction_set', 'comment']);
     }
 
-    public function addEditOnAddRow(Event $event, Entity $entity, ArrayObject $data, ArrayObject $options)
+    public function addEditOnAddRow(EventInterface $event, Entity $entity, ArrayObject $data, ArrayObject $options)
     {
         $data[$this->getAlias()]['salary_additions'][] = ['amount' => '0.00'];
         $options['associated'] = [
@@ -332,7 +293,7 @@ class SalariesTable extends ControllerActionTable
         //echo "<pre>";print_r( $options);die();
     }
 
-    public function addEditOnDeductRow(Event $event, Entity $entity, ArrayObject $data, ArrayObject $options)
+    public function addEditOnDeductRow(EventInterface $event, Entity $entity, ArrayObject $data, ArrayObject $options)
     {
         $data[$this->getAlias()]['salary_deductions'][] = ['amount' => '0.00'];
         $options['associated'] = [
@@ -355,7 +316,7 @@ class SalariesTable extends ControllerActionTable
         ;
     }
 
-    public function viewBeforeAction(Event $event, ArrayObject $extra)
+    public function viewBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->fields['gross_salary']['type'] = 'float';
         $this->fields['net_salary']['type'] = 'float';
@@ -378,19 +339,32 @@ class SalariesTable extends ControllerActionTable
         $this->controller->set('selectedAction', $this->getAlias());
     }
 
-    public function afterAction(Event $event)
+    public function afterAction(EventInterface $event)
     {
         $this->setupTabElements();
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize=true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize=true)
     {
+        $LabelTable = TableRegistry::getTableLocator()->get('Labels'); // POCOR-9525
+
         if ($field == 'salary_date') {
             return __('Salary Date');
-        } elseif ($field == 'gross_salary') {
+        } elseif ($field == 'gross_salary') { // POCOR-9525 start
+            $label = $LabelTable->find()->where(['module' => 'InstitutionStaffFinanceSalaries', 'field' => 'gross_salary'])->first();
+            if (!empty($label) && $label->name) {
+                return $label->name;
+            } else {
             return __('Gross Salary');
+            }
         } elseif ($field == 'net_salary') {
-            return __('Net Salary');
+            $label = $LabelTable->find()->where(['module' => 'InstitutionStaffFinanceSalaries', 'field' => 'net_salary'])->first();
+            if (!empty($label) && $label->name) {
+                return $label->name;
+            } else {
+                return __('Net Salary');
+            }
+            // POCOR-9525 end
         } elseif ($field == 'comment') {
             return __('Comment');
         } elseif ($field == 'modified_user_id') {

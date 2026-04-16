@@ -94,7 +94,7 @@ $this->start('panelBody');
     </div> -->
     <?php } ?>
     <div class="input select">
-        <label><?= __('Home Room Teacher') ?></label>
+        <label><?= __($homeRoomTeacherName) ?></label>
         <div class="input-select-wrapper">
             <select name="InstitutionClasses[staff_id]" id="institutionclasses-staff-id"
                 ng-options="option.id as option.name for option in InstitutionClassStudentsController.teacherOptions"
@@ -110,7 +110,7 @@ $this->start('panelBody');
         </div>
     </div>
     <div class="input select">
-        <label><?= __('Secondary Teachers') ?></label>
+        <label><?= __($secondarystaffName) ?></label>
         <select chosen
             data-placeholder="-- <?=__('Select Teacher or Leave Blank') ?> --"
             name="InstitutionClasses[secondary_staff_id]"
@@ -173,7 +173,9 @@ $this->start('panelBody');
             <div class="input date" ng-class="{'required': field.is_mandatory !== 0}" ng-if="field.field_type === 'DATE'">
                 <label for={{field.institution_custom_field_id}}>{{field.name}}</label>
                 <div class="input-group date" id={{field.institution_custom_field_id}} datepicker="" ng-model="field.answer" ng-click="[field.isDatepickerOpen = !field.isDatepickerOpen]" ng-init="field.isDatepickerOpen = false">
-                    <input type="text" class="form-control" ng-model="field.answer" uib-datepicker-popup="dd-MM-yyyy" is-open="field.isDatepickerOpen" datepicker-options="datepickerOptions" close-text="Close" alt-input-formats="altInputFormats" style="width: calc(100% - 52px) !important" ng-change="field.isDatepickerOpen = false" ng-required="field.is_mandatory !== 0">
+                    <input type="text" class="form-control" ng-model="field.answer"
+                           uib-datepicker-popup='<?= $angularFormat ?>'
+                           is-open="field.isDatepickerOpen" datepicker-options="datepickerOptions" close-text="Close" alt-input-formats="altInputFormats" style="width: calc(100% - 52px) !important" ng-change="field.isDatepickerOpen = false" ng-required="field.is_mandatory !== 0">
                     <span class="input-group-addon"><i class="glyphicon glyphicon-calendar"></i></span>
                 </div>
                 <div ng-if="field.errorMessage" class="error-message">

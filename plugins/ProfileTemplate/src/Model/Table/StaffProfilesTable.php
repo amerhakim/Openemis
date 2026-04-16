@@ -8,7 +8,7 @@ use Cake\ORM\Query;
 use Cake\ORM\Entity;
 use Cake\ORM\TableRegistry;
 use Cake\ORM\ResultSet;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\I18n\Time;
 use Cake\Log\Log;
 use Cake\Http\ServerRequest;
@@ -25,9 +25,10 @@ class StaffProfilesTable extends ControllerActionTable
     CONST IN_PROGRESS = 2;
     CONST GENERATED = 3;
     CONST PUBLISHED = 4;
+    CONST FAILED = 5; //POCOR-9598: Failed status for stuck-in-progress profiles
 
     CONST MAX_PROCESSES = 2;
-	
+
 	public $fileTypes = [
         'jpeg'  => 'image/jpeg',
         'jpg'   => 'image/jpeg',
@@ -59,17 +60,18 @@ class StaffProfilesTable extends ControllerActionTable
         $this->toggle('add', false);
         $this->toggle('edit', false);
         $this->toggle('remove', false);
-		
-		$this->StaffTemplates = TableRegistry::get('ProfileTemplate.StaffTemplates');
-        $this->StaffReportCards = TableRegistry::get('Institution.StaffReportCards');
-        $this->StaffReportCardProcesses = TableRegistry::get('ReportCard.StaffReportCardProcesses');
-        $this->StaffReportCardEmailProcesses = TableRegistry::get('ReportCard.StaffReportCardEmailProcesses');
+
+		$this->StaffTemplates = TableRegistry::getTableLocator()->get('ProfileTemplate.StaffTemplates');
+        $this->StaffReportCards = TableRegistry::getTableLocator()->get('Institution.StaffReportCards');
+        $this->StaffReportCardProcesses = TableRegistry::getTableLocator()->get('ReportCard.StaffReportCardProcesses');
+        $this->StaffReportCardEmailProcesses = TableRegistry::getTableLocator()->get('ReportCard.StaffReportCardEmailProcesses');
 
         $this->statusOptions = [
             self::NEW_REPORT => __('New'),
             self::IN_PROGRESS => __('In Progress'),
             self::GENERATED => __('Generated'),
-            self::PUBLISHED => __('Published')
+            self::PUBLISHED => __('Published'),
+            self::FAILED => __('Failed') //POCOR-9598: Failed status
         ];
     }
 
@@ -95,7 +97,7 @@ class StaffProfilesTable extends ControllerActionTable
         return $events;
     }
 
-    public function onUpdateActionButtons(Event $event, Entity $entity, array $buttons)
+    public function onUpdateActionButtons(EventInterface $event, Entity $entity, array $buttons)
     {
         $buttons = parent::onUpdateActionButtons($event, $entity, $buttons);
 
@@ -106,17 +108,23 @@ class StaffProfilesTable extends ControllerActionTable
         //START:POCOR-6667
         unset($buttons['view']);
         //END:POCOR-6667
-        
+
 		if (!is_null($reportCardId) && $this->StaffTemplates->exists([$this->StaffTemplates->getPrimaryKey() => $reportCardId])) {
 
-            $indexAttr = ['role' => 'menuitem', 'tabindex' => '-1', 'escape' => false];
+            $indexAttr = ['role' => 'menuitem',
+                'tabindex' => '-1',
+                'escape' => false,
+                'target' => '_blank'];
+            $generateAttr = ['role' => 'menuitem',
+                'tabindex' => '-1',
+                'escape' => false];
             $params = [
                 'staff_profile_template_id' => $reportCardId,
                 'staff_id' => $entity->staff_id,
                 'institution_id' => $institutionId,
                 'academic_period_id' => $academicPeriodId,
             ];
-			
+
             // Download button, status must be generated or published
 			if ($this->AccessControl->check(['ProfileTemplates', 'StaffProfiles', 'downloadExcel']) && $entity->has('report_card_status') && in_array($entity->report_card_status, [self::GENERATED, self::PUBLISHED])) {
                 //START:POCOR-6667
@@ -164,53 +172,53 @@ class StaffProfilesTable extends ControllerActionTable
                 if ((!empty($generateStartDate) && !empty($generateEndDate)) && ($date >= $generateStartDate && $date <= $generateEndDate)) {
                             $buttons['generate'] = [
                             'label' => '<i class="fa fa-refresh"></i>'. __('Generate'),
-                            'attr' => $indexAttr,
+                            'attr' => $generateAttr,
                             'url' => $generateUrl
                             ];
                 } else {
-                    $indexAttr['title'] = $this->getMessage('StaffProfiles.date_closed');
+                    $generateAttr['title'] = $this->getMessage('StaffProfiles.date_closed');
                     $buttons['generate'] = [
                             'label' => '<i class="fa fa-refresh"></i>'. __('Generate'),
-                            'attr' => $indexAttr,
+                            'attr' => $generateAttr,
                             'url' => 'javascript:void(0)'
                             ];
-                } 
+                }
             }
 
             // Publish button, status must be generated
-            if ($this->AccessControl->check(['ProfileTemplates', 'StaffProfiles', 'publish']) && $entity->has('report_card_status') 
-                    && ( $entity->report_card_status == self::GENERATED 
-                         || $entity->report_card_status == '12' 
+            if ($this->AccessControl->check(['ProfileTemplates', 'StaffProfiles', 'publish']) && $entity->has('report_card_status')
+                    && ( $entity->report_card_status == self::GENERATED
+                         || $entity->report_card_status == '12'
                        )
                 ) {
                 $publishUrl = $this->setQueryString($this->url('publish'), $params);
                 $buttons['publish'] = [
                     'label' => '<i class="fa kd-publish"></i>'.__('Publish'),
-                    'attr' => $indexAttr,
+                    'attr' => $generateAttr,
                     'url' => $publishUrl
                 ];
             }
 
             // Unpublish button, status must be published
-            if ($this->AccessControl->check(['ProfileTemplates', 'StaffProfiles', 'unpublish']) 
-                    && $entity->has('report_card_status') 
-                    && ( $entity->report_card_status == self::PUBLISHED 
+            if ($this->AccessControl->check(['ProfileTemplates', 'StaffProfiles', 'unpublish'])
+                    && $entity->has('report_card_status')
+                    && ( $entity->report_card_status == self::PUBLISHED
                           || $entity->report_card_status == '16'
                         )
                     ) {
                 $unpublishUrl = $this->setQueryString($this->url('unpublish'), $params);
                 $buttons['unpublish'] = [
                     'label' => '<i class="fa kd-unpublish"></i>'.__('Unpublish'),
-                    'attr' => $indexAttr,
+                    'attr' => $generateAttr,
                     'url' => $unpublishUrl
                 ];
             }
 
             // Single email button, status must be published
-            if ($this->AccessControl->check(['ProfileTemplates', 'StaffProfiles', 'email']) 
+            if ($this->AccessControl->check(['ProfileTemplates', 'StaffProfiles', 'email'])
                     && $entity->has('report_card_status')
-                    && ( $entity->report_card_status == self::PUBLISHED 
-                            || $entity->report_card_status == '16' 
+                    && ( $entity->report_card_status == self::PUBLISHED
+                            || $entity->report_card_status == '16'
                         )
                )
                {
@@ -218,7 +226,7 @@ class StaffProfilesTable extends ControllerActionTable
                     $emailUrl = $this->setQueryString($this->url('email'), $params);
                     $buttons['email'] = [
                         'label' => '<i class="fa fa-envelope"></i>'.__('Email'),
-                        'attr' => $indexAttr,
+                        'attr' => $generateAttr,
                         'url' => $emailUrl
                     ];
                 }
@@ -227,7 +235,7 @@ class StaffProfilesTable extends ControllerActionTable
         return $buttons;
     }
 
-    public function beforeAction(Event $event, ArrayObject $extra)
+    public function beforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('openemis_no', ['sort' => ['field' => 'Users.openemis_no']]);
         $this->field('staff_id', ['type' => 'hidden', 'sort' => ['field' => 'Users.first_name']]);
@@ -239,7 +247,7 @@ class StaffProfilesTable extends ControllerActionTable
         $this->field('email_status');
 
         // Start POCOR-5188
-		$is_manual_exist = $this->getManualUrl('Administration','Staff','Profiles');       
+		$is_manual_exist = $this->getManualUrl('Administration','Staff','Profiles');
 		if(!empty($is_manual_exist)){
 			$btnAttr = [
 				'class' => 'btn btn-xs btn-default icon-big',
@@ -258,7 +266,7 @@ class StaffProfilesTable extends ControllerActionTable
 		}
 		// End POCOR-5188
     }
-	
+
 	private function setupTabElements() {
 		$options['type'] = 'StaffTemplates';
 		$tabElements = $this->getStaffTabElements($options);
@@ -275,14 +283,14 @@ class StaffProfilesTable extends ControllerActionTable
             'Profiles' => ['text' => __('Profile')],
             'Templates' => ['text' => __('Templates')]
         ];
-		
+
         $tabElements['Profiles']['url'] = array_merge($tabUrl, ['action' => 'StaffProfiles']);
         $tabElements['Templates']['url'] = array_merge($tabUrl, ['action' => 'Staff']);
 
 		return $tabElements;
     }
 
-    public function indexBeforeAction(Event $event, ArrayObject $extra)
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('report_queue');
         $this->setFieldOrder(['openemis_no', 'staff_id', 'staff_name', 'profile_name', 'status', 'started_on', 'completed_on', 'report_queue', 'email_status']);
@@ -306,20 +314,20 @@ class StaffProfilesTable extends ControllerActionTable
             ])
             ->enableHydration(false)
             ->toArray();
-		$this->setupTabElements();	
+		$this->setupTabElements();
     }
 
-    public function indexBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function indexBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
         $serverRequest = $this->request;
-        $AcademicPeriod = TableRegistry::get('AcademicPeriod.AcademicPeriods');
-      
+        $AcademicPeriod = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
+
         // Academic Periods filter
         $academicPeriodOptions = $AcademicPeriod->getYearList(['isEditable' => true]);
         $selectedAcademicPeriod = !is_null($serverRequest->getQuery('academic_period_id')) ? $serverRequest->getQuery('academic_period_id') : $AcademicPeriod->getCurrent();
         $this->controller->set(compact('academicPeriodOptions', 'selectedAcademicPeriod'));
-        $where[$AcademicPeriod->aliasField('id')] = $selectedAcademicPeriod;        
-		//End 
+        $where[$AcademicPeriod->aliasField('id')] = $selectedAcademicPeriod;
+		//End
 
         // Report Cards filter
         $reportCardOptions = [];
@@ -328,33 +336,33 @@ class StaffProfilesTable extends ControllerActionTable
 				$this->StaffTemplates->aliasField('academic_period_id') => $selectedAcademicPeriod
 			])
 			->toArray();
-       
+
 
         $reportCardOptions = ['-1' => '-- '.__('Select Staff Template').' --'] + $reportCardOptions;
         $selectedReportCard = !is_null($serverRequest->getQuery('staff_profile_template_id')) ? $serverRequest->getQuery('staff_profile_template_id') : -1;
         $this->controller->set(compact('reportCardOptions', 'selectedReportCard'));
-		//End	
-		
+		//End
+
         // Area filter
-		$Areas = TableRegistry::get('Area.Areas');
+		$Areas = TableRegistry::getTableLocator()->get('Area.Areas');
 
 		$areaOptions = [];
 		$areaOptions = $Areas->find('list')->toArray();
-       
+
         $areaOptions = ['-1' => '-- '.__('Select Area').' --'] + $areaOptions;
         $selectedArea = !is_null($serverRequest->getQuery('area_id')) ? $serverRequest->getQuery('area_id'): -1;
         $this->controller->set(compact('areaOptions', 'selectedArea'));
         //End
 
         // Institution filter
-		$Institutions = TableRegistry::get('Institution.Institutions');
+		$Institutions = TableRegistry::getTableLocator()->get('Institution.Institutions');
 
 		$institutionOptions = [];
         if($selectedArea == "-1"){
             $institutionOptions = $Institutions->find('list')
                             ->order([$Institutions->aliasField('name') =>'ASC']) //POCOR-7641
 							->toArray();
-        }else{ 
+        }else{
             //POCOR-7641
             $areaIds = [];
             $allgetArea = $this->getChildren($selectedArea, $areaIds);
@@ -368,18 +376,18 @@ class StaffProfilesTable extends ControllerActionTable
 							->where([
 								$Institutions->aliasField('area_id in') => $allselectedAreas
 							])
-                            ->order([$Institutions->aliasField('name') =>'ASC']) 
+                            ->order([$Institutions->aliasField('name') =>'ASC'])
 							->toArray();
             //POCOR-7641
         }
-		
-       
+
+
         $institutionOptions = ['-1' => '-- '.__('Select Institution').' --'] + $institutionOptions;
         $selectedInstitution = !is_null($serverRequest->getQuery('institution_id')) ? $this->request->getQuery('institution_id') : -1;
         $this->controller->set(compact('institutionOptions', 'selectedInstitution'));
 		$where[$this->aliasField('institution_id')] = $selectedInstitution;
         //End
-		
+
         $query
             ->select([
                 'staff_profile_template_id' => $this->StaffReportCards->aliasField('staff_profile_template_id'),
@@ -458,11 +466,11 @@ class StaffProfilesTable extends ControllerActionTable
     }
     //POCOR-7641
     public function getChildren($id, $idArray) {
-        $Areas = TableRegistry::get('Area.Areas');
+        $Areas = TableRegistry::getTableLocator()->get('Area.Areas');
         $result = $Areas->find()
                             ->where([
                                 $Areas->aliasField('parent_id') => $id
-                            ]) 
+                            ])
                              ->toArray();
         foreach ($result as $key => $value) {
             $idArray[] = $value['id'];
@@ -471,7 +479,7 @@ class StaffProfilesTable extends ControllerActionTable
         return $idArray;
     }
     //POCOR-7641
-    public function indexAfterAction(Event $event, Query $query, ResultSet $data, ArrayObject $extra)
+    public function indexAfterAction(EventInterface $event, Query $query, ResultSet $data, ArrayObject $extra)
     {
         $serverRequest = $this->request;
         //$reportCardId = $serverRequest->getQuery('staff_profile_template_id');
@@ -514,7 +522,7 @@ class StaffProfilesTable extends ControllerActionTable
                     'staff_profile_template_id' => $reportCardId,
                     'staff_id' => $this->getQueryString('staff_id')
                 ];
-				
+
 				if ($generatedCount > 0 || $publishedCount > 0) {
                     $downloadButtonPdf['url'] = $this->setQueryString($this->url('downloadAllPdf'), $params);
                     $downloadButtonPdf['type'] = 'button';
@@ -539,7 +547,7 @@ class StaffProfilesTable extends ControllerActionTable
                 $generateButton['label'] = '<i class="fa fa-refresh"></i>';
                 $generateButton['attr'] = $toolbarAttr;
                 $generateButton['attr']['title'] = __('Generate All');
-                //$ReportCards = TableRegistry::get('ReportCard.ReportCards');
+                //$ReportCards = TableRegistry::getTableLocator()->get('ReportCard.ReportCards');
                 if (!is_null($this->request->getQuery('staff_profile_template_id'))) {
                     $reportCardId = $this->request->getQuery('staff_profile_template_id');
                 }
@@ -561,10 +569,10 @@ class StaffProfilesTable extends ControllerActionTable
                 $date = Time::now()->format('Y-m-d');
 
                 if (!empty($generateStartDate) && !empty($generateEndDate) && $date >= $generateStartDate && $date <= $generateEndDate) {
-                    
+
                     $extra['toolbarButtons']['generateAll'] = $generateButton;
-                    
-                } else { 
+
+                } else {
                     $generateButton['attr']['data-html'] = true;
                     $generateButton['attr']['title'] .= __('<br>'.$this->getMessage('StaffProfiles.date_closed'));
                     $generateButton['url'] = 'javascript:void(0)';
@@ -604,19 +612,19 @@ class StaffProfilesTable extends ControllerActionTable
         }
     }
 
-    public function getSearchableFields(Event $event, ArrayObject $searchableFields)
+    public function getSearchableFields(EventInterface $event, ArrayObject $searchableFields)
     {
         $searchableFields[] = 'staff_id';
         $searchableFields[] = 'openemis_no';
     }
 
-	public function viewBeforeAction(Event $event, ArrayObject $extra)
+	public function viewBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->setFieldOrder(['academic_period_id', 'openemis_no', 'staff_id', 'profile_name', 'status', 'started_on', 'completed_on', 'report_queue', 'email_status']);
 		$this->setFieldVisible(['view'], ['academic_period_id', 'openemis_no', 'staff_id', 'profile_name', 'status', 'started_on', 'completed_on', 'report_queue', 'email_status']);
     }
 
-    public function viewBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function viewBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
         $params = $this->request->query;
 
@@ -647,7 +655,7 @@ class StaffProfilesTable extends ControllerActionTable
             ->autoFields(true);
     }
 
-    public function onGetStatus(Event $event, Entity $entity)
+    public function onGetStatus(EventInterface $event, Entity $entity)
     {
         if ($entity->has('report_card_status')) {
             $value = $this->statusOptions[$entity->report_card_status];
@@ -657,7 +665,7 @@ class StaffProfilesTable extends ControllerActionTable
         return $value;
     }
 
-    public function onGetStartedOn(Event $event, Entity $entity)
+    public function onGetStartedOn(EventInterface $event, Entity $entity)
     {
         $value = '';
 
@@ -669,7 +677,7 @@ class StaffProfilesTable extends ControllerActionTable
         return $value;
     }
 
-    public function onGetCompletedOn(Event $event, Entity $entity)
+    public function onGetCompletedOn(EventInterface $event, Entity $entity)
     {
         $value = '';
 
@@ -681,7 +689,7 @@ class StaffProfilesTable extends ControllerActionTable
         return $value;
     }
 
-    public function onGetReportQueue(Event $event, Entity $entity)
+    public function onGetReportQueue(EventInterface $event, Entity $entity)
     {
         if ($entity->has('staff_profile_template_id')) {
             $reportCardId = $entity->staff_profile_template_id;
@@ -710,9 +718,9 @@ class StaffProfilesTable extends ControllerActionTable
         }
     }
 
-    public function onGetOpenemisNo(Event $event, Entity $entity)
+    public function onGetOpenemisNo(EventInterface $event, Entity $entity)
     {
-        $Users = TableRegistry::get('User.Users');
+        $Users = TableRegistry::getTableLocator()->get('User.Users');
         $result = $Users
             ->find()
             ->select(['openemis_no'])
@@ -727,9 +735,9 @@ class StaffProfilesTable extends ControllerActionTable
         // return $value;
     }
 
-    public function onGetStaffName(Event $event, Entity $entity)
+    public function onGetStaffName(EventInterface $event, Entity $entity)
     {
-        $Users = TableRegistry::get('User.Users');
+        $Users = TableRegistry::getTableLocator()->get('User.Users');
         $result = $Users
             ->find()
             ->select(['first_name','last_name'])
@@ -744,7 +752,7 @@ class StaffProfilesTable extends ControllerActionTable
         // return $value;
     }
 
-    public function onGetProfileName(Event $event, Entity $entity)
+    public function onGetProfileName(EventInterface $event, Entity $entity)
     {
         $value = '';
         if ($entity->has('staff_profile_template_id')) {
@@ -763,7 +771,7 @@ class StaffProfilesTable extends ControllerActionTable
         return $value;
     }
 
-    public function onGetEmailStatus(Event $event, Entity $entity)
+    public function onGetEmailStatus(EventInterface $event, Entity $entity)
     {
         $emailStatuses = $this->StaffReportCardEmailProcesses->getEmailStatus();
         $value = '<i class="fa fa-minus"></i>';
@@ -778,12 +786,12 @@ class StaffProfilesTable extends ControllerActionTable
 
         return $value;
     }
-	
-	public function downloadExcel(Event $event, ArrayObject $extra)
+
+	public function downloadExcel(EventInterface $event, ArrayObject $extra)
     {
 		$model = $this->StaffReportCards;
         $ids = $this->getQueryString();
-		
+
         if ($model->exists($ids)) {
             $data = $model->find()->where($ids)->first();
             $fileName = $data->file_name;
@@ -808,12 +816,12 @@ class StaffProfilesTable extends ControllerActionTable
         }
         exit();
     }
-	
-	public function downloadPDF(Event $event, ArrayObject $extra)
+
+	public function downloadPDF(EventInterface $event, ArrayObject $extra)
     {
 		$model = $this->StaffReportCards;
         $ids = $this->getQueryString();
-		
+
         if ($model->exists($ids)) {
             $data = $model->find()->where($ids)->first();
             $fileName = $data->file_name;
@@ -848,11 +856,11 @@ class StaffProfilesTable extends ControllerActionTable
     * @ticket POCOR-6667
     */
 
-    public function viewPDF(Event $event, ArrayObject $extra)
+    public function viewPDF(EventInterface $event, ArrayObject $extra)
     {
 		$model = $this->StaffReportCards;
         $ids = $this->getQueryString();
-		
+
         if ($model->exists($ids)) {
             $data = $model->find()->where($ids)->first();
             $fileName = $data->file_name;
@@ -880,11 +888,11 @@ class StaffProfilesTable extends ControllerActionTable
         exit();
     }
 
-    public function generate(Event $event, ArrayObject $extra)
+    public function generate(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
         $hasTemplate = $this->StaffTemplates->checkIfHasTemplate($params['staff_profile_template_id']);
-        
+
         if ($hasTemplate) {
             $this->addReportCardsToProcesses($params['institution_id'], $params['academic_period_id'], $params['staff_profile_template_id'], $params['staff_id']);
             $this->triggerGenerateAllReportCardsShell($params['institution_id'], $params['academic_period_id'], $params['staff_profile_template_id'], $params['staff_id']);
@@ -898,13 +906,13 @@ class StaffProfilesTable extends ControllerActionTable
         return $this->controller->redirect($this->url('index'));
     }
 
-    public function generateAll(Event $event, ArrayObject $extra)
+    public function generateAll(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
         $hasTemplate = $this->StaffTemplates->checkIfHasTemplate($params['staff_profile_template_id']);
-        
+
         if ($hasTemplate) {
-            $StaffReportCardProcesses = TableRegistry::get('ReportCard.StaffReportCardProcesses');
+            $StaffReportCardProcesses = TableRegistry::getTableLocator()->get('ReportCard.StaffReportCardProcesses');
             $inProgress = $StaffReportCardProcesses->find()
                 ->where([
                     $StaffReportCardProcesses->aliasField('staff_profile_template_id') => $params['staff_profile_template_id'],
@@ -912,10 +920,10 @@ class StaffProfilesTable extends ControllerActionTable
                     $StaffReportCardProcesses->aliasField('academic_period_id') => $params['academic_period_id'],
                     $StaffReportCardProcesses->aliasField('institution_id') => $params['institution_id'],
                 ])
-                ->count();      
-                        
+                ->count();
 
-            if (!$inProgress) {                   
+
+            if (!$inProgress) {
                 $this->addReportCardsToProcesses($params['institution_id'], $params['academic_period_id'], $params['staff_profile_template_id']);
 				$this->triggerGenerateAllReportCardsShell($params['institution_id'], $params['academic_period_id'], $params['staff_profile_template_id']);
 				$this->Alert->warning('StaffProfiles.generateAll');
@@ -929,8 +937,8 @@ class StaffProfilesTable extends ControllerActionTable
         $event->stopPropagation();
         return $this->controller->redirect($this->url('index'));
     }
-	
-	public function downloadAllPdf(Event $event, ArrayObject $extra)
+
+	public function downloadAllPdf(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
 
@@ -948,22 +956,22 @@ class StaffProfilesTable extends ControllerActionTable
                 $this->StaffReportCards->aliasField('file_content IS NOT NULL')
             ])
             ->toArray();
-            
+
         if (!empty($files)) {
             $path = WWW_ROOT . 'export' . DS . 'customexcel' . DS;
             $zipName = 'StaffReportCards' . '_' . date('Ymd') . 'T' . date('His') . '.zip';
             $filepath = $path . $zipName;
-           
+
             $zip = new ZipArchive;
             $zip->open($filepath, ZipArchive::CREATE);
-            
+
             foreach ($files as $file) {
 				$fileName = $file->file_name;
 				$fileNameData = explode(".",$fileName);
 				$fileName = $fileNameData[0].'.pdf';
-                
+
 				$zip->addFromString($fileName,  $this->getFile($file->file_content_pdf));
-             
+
             }
             $zip->close();
 
@@ -985,8 +993,8 @@ class StaffProfilesTable extends ControllerActionTable
             return $this->controller->redirect($this->url('index'));
         }
     }
-	
-    public function downloadAll(Event $event, ArrayObject $extra)
+
+    public function downloadAll(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
 
@@ -1008,7 +1016,7 @@ class StaffProfilesTable extends ControllerActionTable
             $path = WWW_ROOT . 'export' . DS . 'customexcel' . DS;
             $zipName = 'StaffReportCards' . '_' . date('Ymd') . 'T' . date('His') . '.zip';
             $filepath = $path . $zipName;
-           
+
             $zip = new ZipArchive;
             $zip->open($filepath, ZipArchive::CREATE);
             foreach ($files as $file) {
@@ -1035,7 +1043,7 @@ class StaffProfilesTable extends ControllerActionTable
         }
     }
 
-    public function publish(Event $event, ArrayObject $extra)
+    public function publish(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
         $result = $this->StaffReportCards->updateAll(['status' => self::PUBLISHED], $params);
@@ -1044,7 +1052,7 @@ class StaffProfilesTable extends ControllerActionTable
         return $this->controller->redirect($this->url('index'));
     }
 
-    public function publishAll(Event $event, ArrayObject $extra)
+    public function publishAll(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
 
@@ -1064,7 +1072,7 @@ class StaffProfilesTable extends ControllerActionTable
         return $this->controller->redirect($this->url('index'));
     }
 
-    public function unpublish(Event $event, ArrayObject $extra)
+    public function unpublish(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
         nset($params['staff_id']);
@@ -1074,7 +1082,7 @@ class StaffProfilesTable extends ControllerActionTable
         return $this->controller->redirect($this->url('index'));
     }
 
-    public function unpublishAll(Event $event, ArrayObject $extra)
+    public function unpublishAll(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
 
@@ -1094,7 +1102,7 @@ class StaffProfilesTable extends ControllerActionTable
         return $this->controller->redirect($this->url('index'));
     }
 
-    public function email(Event $event, ArrayObject $extra)
+    public function email(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
         $this->addReportCardsToEmailProcesses($params['institution_id'], $params['academic_period_id'], $params['staff_profile_template_id'], $params['staff_id']);
@@ -1105,7 +1113,7 @@ class StaffProfilesTable extends ControllerActionTable
         return $this->controller->redirect($this->url('index'));
     }
 
-    public function emailAll(Event $event, ArrayObject $extra)
+    public function emailAll(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
 
@@ -1135,8 +1143,8 @@ class StaffProfilesTable extends ControllerActionTable
     {
         Log::write('debug', 'Initialize Add All Staff Profile Report Cards '.$reportCardId.' for Institution '.$institutionId.' to processes ('.Time::now().')');
 
-        $StaffReportCardProcesses = TableRegistry::get('ReportCard.StaffReportCardProcesses');
-        $staffTable = TableRegistry::get('Institution.InstitutionStaff');
+        $StaffReportCardProcesses = TableRegistry::getTableLocator()->get('ReportCard.StaffReportCardProcesses');
+        $staffTable = TableRegistry::getTableLocator()->get('Institution.InstitutionStaff');
         $where = [];
         $where[$staffTable->aliasField('institution_id')] = $institutionId;
         if (!is_null($staffId)) {
@@ -1198,7 +1206,7 @@ class StaffProfilesTable extends ControllerActionTable
                     'file_content' => NULL,
                     'staff_id' => $staff->staff_id
                 ];
-				
+
                 $newEntity = $this->StaffReportCards->patchEntity($staffsReportCardEntity, $newData);
 
                 if (!$this->StaffReportCards->save($newEntity)) {
@@ -1214,7 +1222,7 @@ class StaffProfilesTable extends ControllerActionTable
 
     private function triggerGenerateAllReportCardsShell($institutionId, $academicPeriodId, $reportCardId, $staffId = null)
     {
-        $SystemProcesses = TableRegistry::get('SystemProcesses');
+        $SystemProcesses = TableRegistry::getTableLocator()->get('SystemProcesses');
         $runningProcess = $SystemProcesses->getRunningProcesses($this->getRegistryAlias());
 
         foreach ($runningProcess as $key => $processData) {
@@ -1261,8 +1269,8 @@ class StaffProfilesTable extends ControllerActionTable
     private function addReportCardsToEmailProcesses($institutionId, $academicPeriodId, $reportCardId, $staffId = null)
     {
         Log::write('debug', 'Initialize Add All Staff Report Cards '.$reportCardId.' for Class '.$institutionClassId.' to email processes ('.Time::now().')');
-		
-		$staffTable = TableRegistry::get('institution_staff');
+
+		$staffTable = TableRegistry::getTableLocator()->get('institution_staff');
         $where = [];
         $where[$staffTable->aliasField('institution_id')] = $institutionId;
         if (!is_null($staffId)) {
@@ -1309,7 +1317,7 @@ class StaffProfilesTable extends ControllerActionTable
 
     private function triggerEmailAllReportCardsShell($institutionId, $institutionClassId, $reportCardId, $staffId = null)
     {
-        $SystemProcesses = TableRegistry::get('SystemProcesses');
+        $SystemProcesses = TableRegistry::getTableLocator()->get('SystemProcesses');
         $runningProcess = $SystemProcesses->getRunningProcesses($this->StaffReportCardEmailProcesses->getRegistryAlias());
 
         // to-do: add logic to purge shell which is 30 minutes old
@@ -1357,7 +1365,7 @@ class StaffProfilesTable extends ControllerActionTable
         return $file;
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize=true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize=true)
     {
         if ($field == 'staff_id') {
             return __('Staff');

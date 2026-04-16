@@ -6,7 +6,7 @@ use ArrayObject;
 use Cake\ORM\Entity;
 use Cake\ORM\Query;
 use Cake\ORM\TableRegistry;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Validation\Validator;
 
 use App\Model\Table\AppTable;
@@ -14,10 +14,11 @@ use App\Model\Table\ControllerActionTable;
 use Cake\Utility\Hash;
 use Cake\Log\Log;
 use Cake\Http\ServerRequest;
+use Cake\ORM\ResultSet; // POCOR-9351
 
 class AreasTable extends ControllerActionTable
 {
-    private $fieldsOrder = ['visible', 'code', 'name', 'area_level_id'];
+    private $fieldsOrder = ['visible', 'zero_code', 'code', 'name', 'area_level_id']; // POCOR-9351
 
     public function initialize(array $config): void
     {
@@ -49,6 +50,16 @@ class AreasTable extends ControllerActionTable
             'StaffRoom' => ['index'],
             'SgTree' => ['index']
         ]);
+        $this->addBehavior('Configuration.CallWebhook', // POCOR-9403
+            [
+                'entity_create' => 'area_education_create',
+                'entity_delete' => 'area_education_delete',
+                'entity_update' => 'area_education_update',
+                'table_alias' => 'Area.Areas',
+                'contain' => ['AreaParents', 'AreaLevels']
+            ]
+        ); // for webhook
+
 
         $this->setDeleteStrategy('restrict');
     }
@@ -60,7 +71,7 @@ class AreasTable extends ControllerActionTable
         return $events;
     }
 
-    public function isAuthorized(Event $event, $scope, $action, $extra)
+    public function isAuthorized(EventInterface $event, $scope, $action, $extra)
     {
         if ($action == 'index' || $action == 'view') {
             // check for the user permission to view here
@@ -80,7 +91,7 @@ class AreasTable extends ControllerActionTable
             ]);
     }
 
-    public function synchronize(Event $mainEvent, ArrayObject $extra)
+    public function synchronize(EventInterface $mainEvent, ArrayObject $extra)
     {
         $toolbarButtonsArray = $extra['toolbarButtons']->getArrayCopy();
         $toolbarAttr = [
@@ -158,7 +169,7 @@ class AreasTable extends ControllerActionTable
         return $entity;
     }
 
-    public function beforeAction(Event $event, ArrayObject $extra)
+    public function beforeAction(EventInterface $event, ArrayObject $extra)
     {
         $connection = $this->getConnection();
         $connection->getDriver()->enableAutoQuoting();
@@ -212,75 +223,12 @@ class AreasTable extends ControllerActionTable
         $this->recover();
     }
 
-    public function afterAction(Event $event, ArrayObject $extra)
+    public function afterAction(EventInterface $event, ArrayObject $extra)
     {
         $this->setfieldOrder($this->fieldsOrder);
     }
 
-    public function afterSave(Event $event, Entity $entity, ArrayObject $options){
-        // Webhook Education Area create -- start
-        if ($this->associations()->has('usergroups') != '1') {
-            if($entity->isNew()){
-                $body = array();
-                $body = [
-                    'area_id' =>$entity->id,
-                    'area_name' =>$entity->name,
-                    'area_code' =>$entity->code,
-                    'area_parent_id' =>$entity->parent_id,
-                    'area_level_id' =>$entity->area_level_id
-                ];
-                $Webhooks = TableRegistry::get('Webhook.Webhooks');
-                //POCOR-8308 start
-                if (isset($options['skip_callbacks']) && $options['skip_callbacks']) {}
-                else{
-                if ($this->Auth->user()) {
-                    $Webhooks->triggerShell('area_education_create', ['username' => $username], $body);
-                }
-                }
-                //POCOR-8308 end
-            }
-            // Webhook Education Area create -- end
-
-            //webhook Education Area update -- start
-            if(!$entity->isNew()){
-                $body = array();
-                $body = [
-                    'area_id' =>$entity->id,
-                    'area_name' =>$entity->name,
-                    'area_code' =>$entity->code,
-                    'area_parent_id' =>$entity->parent_id,
-                    'area_level_id' =>$entity->area_level_id
-                ];
-                $Webhooks = TableRegistry::get('Webhook.Webhooks');
-                //POCOR-8308 start
-                if (isset($options['skip_callbacks']) && $options['skip_callbacks']) {}
-                else{
-                if ($this->Auth->user()) {
-                    $Webhooks->triggerShell('area_education_update', ['username' => $username], $body);
-                }
-                }
-                //POCOR-8308 end
-            }
-            //webhook Education Area update -- end
-        }
-
-    }
-
-    public function afterDelete(Event $event, Entity $entity, ArrayObject $options){
-
-        // Webhook Education Grade Subject Delete -- Start
-        $body = array();
-        $body = [
-            'area_id' => $entity->id
-        ];
-        $Webhooks = TableRegistry::get('Webhook.Webhooks');
-        if($this->Auth->user()){
-            $Webhooks->triggerShell('area_education_delete', ['username' => $username], $body);
-        }
-        // Webhook Education Grade Subject Delete -- End
-    }
-
-    public function onGetConvertOptions(Event $event, Entity $entity, Query $query)
+    public function onGetConvertOptions(EventInterface $event, Entity $entity, Query $query)
     {
         $level = $entity->area_level_id;
         $query->where([
@@ -369,7 +317,7 @@ class AreasTable extends ControllerActionTable
         return $missingAreaArray;
     }
 
-    public function indexBeforeAction(Event $event, ArrayObject $extra)
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         // Add breadcrumb
         $serverRequest = $this->request;
@@ -421,8 +369,15 @@ class AreasTable extends ControllerActionTable
         $extra['toolbarButtons']->exchangeArray($toolbarButtonsArray);
     }
 
-    public function indexBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function indexBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
+        // POCOR-9351 start
+        $sortList = ['zero_code'];
+        if (array_key_exists('sortWhitelist', $extra['options'])) {
+            $sortList = array_merge($extra['options']['sortWhitelist'], $sortList);
+        }
+        $extra['options']['sortWhitelist'] = $sortList;
+        // POCOR-9351 end
         $serverRequest = $this->request;
         $parentId = !is_null($serverRequest->getQuery('parent')) ? $serverRequest->getQuery('parent') : null;
         if ($parentId != null) {
@@ -474,11 +429,11 @@ class AreasTable extends ControllerActionTable
                     return $results;
                 });
         }
-        $SecurityGroupAreas = TableRegistry::get('Security.SecurityGroupAreas');
+        $SecurityGroupAreas = TableRegistry::getTableLocator()->get('Security.SecurityGroupAreas');
         $authorisedAreas = $SecurityGroupAreas->getAreasByUser($options['userId']);
         $authorisedAreaIds = $this->find('list', ['keyField' => 'id', 'valueField' => 'id']);
 
-        $UsersTable = TableRegistry::get('User.Users');
+        $UsersTable = TableRegistry::getTableLocator()->get('User.Users');
         $isSuperAdmin = $UsersTable->get($options['userId'])->super_admin;
 
         $areaCondition = [];
@@ -526,7 +481,14 @@ class AreasTable extends ControllerActionTable
             });
     }
 
-    private function unsetEmptyArr(&$array, &$authorisedAreaIds, $selected, $superAdmin)
+    // POCOR-9351
+    public function indexAfterAction(EventInterface $event, Query $query, ResultSet $data, ArrayObject $extra)
+    {
+        $this->field('code', ['visible' => false]);
+        $this->field('zero_code', ['visible' => true, 'sort' => ['field'=>'code']]);
+    }
+
+        private function unsetEmptyArr(&$array, &$authorisedAreaIds, $selected, $superAdmin)
     {
         foreach ($array as &$value) {
             if (isset($value['id'])) {
@@ -558,7 +520,7 @@ class AreasTable extends ControllerActionTable
         }
     }
 
-    public function addEditBeforeAction(Event $event, ArrayObject $extra)
+    public function addEditBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $connection = $this->getConnection();
         $connection->getDriver()->enableAutoQuoting();
@@ -593,12 +555,12 @@ class AreasTable extends ControllerActionTable
         }
     }
 
-    public function deleteOnInitialize(Event $event, Entity $entity, Query $query, ArrayObject $extra)
+    public function deleteOnInitialize(EventInterface $event, Entity $entity, Query $query, ArrayObject $extra)
     {
         $extra['disableForceDelete'] = true;
     }
 
-    public function onGetName(Event $event, Entity $entity)
+    public function onGetName(EventInterface $event, Entity $entity)
     {
         return $event->getSubject()->HtmlField->link($entity->name, [
             'plugin' => $this->controller->getPlugin(),
@@ -609,7 +571,13 @@ class AreasTable extends ControllerActionTable
         ]);
     }
 
-    public function onUpdateFieldAreaLevelId(Event $event, array $attr, $action, ServerRequest $request){
+    // POCOR-9351
+    public function onGetZeroCode(EventInterface $event, Entity $entity)
+    {
+        return ' ' . $entity->code;
+    }
+
+    public function onUpdateFieldAreaLevelId(EventInterface $event, array $attr, $action, ServerRequest $request){
         $serverRequest = $this->request;
         $parentId = !is_null($serverRequest->getQuery('parent')) ? $serverRequest->getQuery('parent') : null;
         $results = $this
@@ -671,7 +639,7 @@ class AreasTable extends ControllerActionTable
         return $data;
     }
 
-    public function onUpdateActionButtons(Event $event, Entity $entity, array $buttons)
+    public function onUpdateActionButtons(EventInterface $event, Entity $entity, array $buttons)
     {
         // when the API is set, the edit and remove action buttons will be unset.
         $buttons = parent::onUpdateActionButtons($event, $entity, $buttons);
@@ -683,7 +651,17 @@ class AreasTable extends ControllerActionTable
         return $buttons;
     }
 
-    public function onGetFormButtons(Event $event, ArrayObject $buttons)
+    // POCOR-9351
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize=true){
+
+        if ($field == 'zero_code') {
+            return __('Code');
+        }else {
+            return parent::onGetFieldLabel($event, $module, $field, $language, $autoHumanize);
+        }
+    }
+
+    public function onGetFormButtons(EventInterface $event, ArrayObject $buttons)
     {
         // on the sync page the save button was renamed to confirm button.
         switch ($this->action) {
@@ -698,7 +676,7 @@ class AreasTable extends ControllerActionTable
     {
         // get the url from the config table
         $resultURL = [];
-        $configItems = TableRegistry::get('Configuration.ConfigItems');
+        $configItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $resultURL = $configItems
             ->find('list', [
                 'keyField' => 'id',
@@ -784,7 +762,7 @@ class AreasTable extends ControllerActionTable
 
     public function doUpdateAssociatedRecord($requestData)
     {
-        $securityGroupAreas = TableRegistry::get('Security.SecurityGroupAreas');
+        $securityGroupAreas = TableRegistry::getTableLocator()->get('Security.SecurityGroupAreas');
 
         if (array_key_exists($this->getAlias(), $requestData)) {
             if (array_key_exists('transfer_areas', $requestData[$this->getAlias()])) {

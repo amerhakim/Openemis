@@ -4,7 +4,7 @@ namespace Institution\Model\Table;
 use ArrayObject;
 
 use Cake\ORM\Query;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\ORM\Entity;
 use Cake\ORM\TableRegistry;
 use Cake\Validation\Validator;
@@ -65,18 +65,25 @@ class StaffPositionTitlesTable extends ControllerActionTable
 		$validator->setProvider('custom', $this);
 		return $validator
 			->requirePresence('position_grades')
-		    ->allowEmpty('file_content')//POCOR-7758
-			->add('position_grades', 'ruleCheckPositionGrades', [
+		    ->allowEmptyString('file_content')//POCOR-7758
+            ->requirePresence('security_role_id') // POCOR-9508-start
+            ->notEmptyString('security_role_id')
+            ->requirePresence('staff_leave_policy_id')
+            ->notEmptyString('staff_leave_policy_id')
+            ->requirePresence('staff_position_categories_id')
+            ->notEmptyString('staff_position_categories_id') // POCOR-9508-end
+			->add('position_grade_selection', 'ruleCheckPositionGrades', [
 				'rule' => ['checkPositionGrades'],
 				'provider' => 'table',
 				'on' => function ($context) {
 				//trigger validation only when position grade selection is set to 1	 and edit operation
-				return ($context['data']['position_grade_selection'] == self::SELECT_POSITION_GRADES  && !$context['newRecord']);
+				return ($context['data']['position_grade_selection'] == self::SELECT_POSITION_GRADES
+                    && !$context['newRecord']);
 			}
 		]);
 	}
 
-	public function beforeAction(Event $event, ArrayObject $extra) {
+	public function beforeAction(EventInterface $event, ArrayObject $extra) {
 		$this->field('type', [
 			'visible' => true,
 			'options' => $this->getSelectOptions('Staff.position_types'),
@@ -106,7 +113,7 @@ class StaffPositionTitlesTable extends ControllerActionTable
 		$this->field('security_role_id', ['after' => 'staff_position_categories_id', 'options' => $extra['roleList']]);
 	}
 
-	public function indexBeforeAction(Event $event, ArrayObject $extra) {
+	public function indexBeforeAction(EventInterface $event, ArrayObject $extra) {
 		if ($this->Session->check('StaffPositionTitles.error')) {
 			$this->Alert->error($this->Session->read('StaffPositionTitles.error'), ['reset' => true]);
 			$this->Session->delete('StaffPositionTitles.error');
@@ -117,12 +124,12 @@ class StaffPositionTitlesTable extends ControllerActionTable
         $this->field('file_name',['visible'=>false]);//POCOR-7758
 	}
 
-	public function addOnInitialize(Event $event, Entity $entity, ArrayObject $extra)
+	public function addOnInitialize(EventInterface $event, Entity $entity, ArrayObject $extra)
 	{
 		$entity->position_grade_selection = self::SELECT_POSITION_GRADES;
 	}
 
-	public function addAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+	public function addAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
 	{
 		$this->field('file_name', ['visible' => false]);//POCOR-7758
 		$this->field('file_content', ['attr' => ['label' => __('Description')], 'visible' => ['add' => true, 'view' => true, 'edit' => true]]);//POCOR-7758
@@ -130,31 +137,37 @@ class StaffPositionTitlesTable extends ControllerActionTable
 		$this->setupFields($entity);
 	}
 
-	public function addEditBeforePatch(Event $event, Entity $entity, ArrayObject $requestData, ArrayObject $patchOptions, ArrayObject $extra)
+	public function addEditBeforePatch(EventInterface $event, Entity $entity, ArrayObject $requestData, ArrayObject $patchOptions, ArrayObject $extra)
 	{
 		// POCOR-8777
 		$requestDataArray = $requestData->getArrayCopy();
 
 		if (array_key_exists($this->getAlias(), $requestDataArray)) {
-			if (isset($requestDataArray[$this->getAlias()]['position_grades']['_ids']) && empty($requestDataArray[$this->getAlias()]['position_grades']['_ids'])) {
+			if (isset($requestDataArray[$this->getAlias()]['position_grades']['_ids'])
+                && empty($requestDataArray[$this->getAlias()]['position_grades']['_ids'])) {
 				$requestDataArray[$this->getAlias()]['position_grades'] = [];
 			}
 		}
 	}
 
 
-	public function editOnInitialize(Event $event, Entity $entity, ArrayObject $extra)
-	{
-		$isSelectAll = $this->checkIsSelectAll($entity);
+    public function editOnInitialize(EventInterface $event, Entity $entity, ArrayObject $extra)
+    {
+//        Log::debug('[editOnInitialize] Entity ID: ' . $entity->id);
 
-		if ($isSelectAll) {
-			$entity->position_grade_selection = self::SELECT_ALL_POSITION_GRADES;
-		} else {
-			$entity->position_grade_selection = self::SELECT_POSITION_GRADES;
-		}
-	}
+        $isSelectAll = $this->checkIsSelectAll($entity);
+//        Log::debug('[editOnInitialize] checkIsSelectAll = ' . json_encode($isSelectAll));
 
-	public function editAfterAction(Event $event, Entity $entity, ArrayObject $extra) {
+        if ($isSelectAll) {
+            $entity->position_grade_selection = self::SELECT_ALL_POSITION_GRADES;
+//            Log::debug('[editOnInitialize] Setting position_grade_selection = SELECT_ALL');
+        } else {
+            $entity->position_grade_selection = self::SELECT_POSITION_GRADES;
+//            Log::debug('[editOnInitialize] Setting position_grade_selection = SELECT_POSITION');
+        }
+    }
+
+	public function editAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra) {
 
 		$this->field('file_name', ['visible' => false]);//POCOR-7758
 		$this->field('file_content', ['attr' => ['label' => __('Description')], 'visible' => ['add' => true, 'view' => true, 'edit' => true]]);//POCOR-7758
@@ -177,14 +190,14 @@ class StaffPositionTitlesTable extends ControllerActionTable
 		}
 	}
 
-	public function viewAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+	public function viewAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
 	{
 		$this->field('file_name', ['visible' => false]);//POCOR-7758
 		$this->field('file_content', ['attr' => ['label' => __('Description')], 'visible' => ['add' => true, 'view' => true, 'edit' => true]]);//POCOR-7758
 		$this->setupFields($entity);
 	}
 
-	public function viewEditBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+	public function viewEditBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
 	{
 		$query->contain(['PositionGrades']);
 	}
@@ -196,7 +209,7 @@ class StaffPositionTitlesTable extends ControllerActionTable
      * @ticket POCOR-6950
      */
 // // POCOR-8128
-//	public function onUpdateFieldStaffPositionCategoriesId(Event $event, array $attr, $action, ServerRequest $request)
+//	public function onUpdateFieldStaffPositionCategoriesId(EventInterface $event, array $attr, $action, ServerRequest $request)
 //	{
 //		$request = $this->request;
 //        if ($action == 'add' || $action == 'edit') {
@@ -206,7 +219,7 @@ class StaffPositionTitlesTable extends ControllerActionTable
 //        		$attr['default'] = $selectedLevel;
 //        	}else if($action == 'edit'){//POCOR-7292 starts
 //        		$typeId= $this->paramsDecode($request->getAttribute('params')['pass'][1]);
-//        		$StaffPositionTitles = TableRegistry::get('Institution.StaffPositionTitles');
+//        		$StaffPositionTitles = TableRegistry::getTableLocator()->get('Institution.StaffPositionTitles');
 //        		$Options = $StaffPositionTitles
 //					            ->find()
 //					            ->where([$StaffPositionTitles->aliasField('id') => $typeId['id']])
@@ -227,7 +240,7 @@ class StaffPositionTitlesTable extends ControllerActionTable
 	public function getTypeOptions($request, $action = null)//POCOR-7292 add param $action
     {
 		$type = $this->request->getData('StaffPositionTitles')['type'];
-		$StaffPositionCategories = TableRegistry::get('Staff.StaffPositionCategories');
+		$StaffPositionCategories = TableRegistry::getTableLocator()->get('Staff.StaffPositionCategories');
 
 		// POCOR-8777
 		$whereCondition = is_null($type) ? [$StaffPositionCategories->aliasField('type') . ' IS NULL'] : [$StaffPositionCategories->aliasField('type') => $type];
@@ -235,7 +248,7 @@ class StaffPositionTitlesTable extends ControllerActionTable
         //POCOR-7292 starts
         if($action == 'edit'){
     		$StaffPositionTitlesPass= $this->paramsDecode($this->request->getAttribute('params')['pass'][1]);
-    		$StaffPositionTitles = TableRegistry::get('Institution.StaffPositionTitles');
+    		$StaffPositionTitles = TableRegistry::getTableLocator()->get('Institution.StaffPositionTitles');
     		$Options = $StaffPositionTitles
 				->find()
 				->where([$StaffPositionTitles->aliasField('id') => $StaffPositionTitlesPass['id']])
@@ -251,7 +264,7 @@ class StaffPositionTitlesTable extends ControllerActionTable
          return compact('levelOptions', 'selectedLevel');
     }
 
-	public function onUpdateFieldPositionGradeSelection(Event $event, array $attr, $action, ServerRequest $request)
+	public function onUpdateFieldPositionGradeSelection(EventInterface $event, array $attr, $action, ServerRequest $request)
 	{
 		if ($action == 'add' || $action == 'edit') {
 			$attr['options'] = $this->positionGradeSelection;
@@ -261,11 +274,11 @@ class StaffPositionTitlesTable extends ControllerActionTable
 		return $attr;
 	}
 
-	public function onUpdateFieldPositionGrades(Event $event, array $attr, $action, ServerRequest $request)
+	public function onUpdateFieldPositionGrades(EventInterface $event, array $attr, $action, ServerRequest $request)
 	{
 		$requestData = $this->request->getData();
 		$entity = $attr['entity'];
-		$staffPositionGradeOptions = TableRegistry::get('Institution.StaffPositionGrades')->getList()->toArray();
+		$staffPositionGradeOptions = TableRegistry::getTableLocator()->get('Institution.StaffPositionGrades')->getList()->toArray();
 
 		$positionGradeSelection = null;
 		if (isset($requestData[$this->getAlias()]['position_grade_selection'])) {
@@ -306,12 +319,12 @@ class StaffPositionTitlesTable extends ControllerActionTable
 
 	}
 
-    public function onGetPositionGrades(Event $event, Entity $entity)
+    public function onGetPositionGrades(EventInterface $event, Entity $entity)
     {
         $isSelectAll = $this->checkIsSelectAll($entity);
 
         if ($this->action == 'view' && $isSelectAll) {
-            $StaffPositionTitles = TableRegistry::get('Institution.StaffPositionGrades');
+            $StaffPositionTitles = TableRegistry::getTableLocator()->get('Institution.StaffPositionGrades');
             $list = $StaffPositionTitles
                 ->find('list')
                 ->find('order')
@@ -320,7 +333,7 @@ class StaffPositionTitlesTable extends ControllerActionTable
             return (!empty($list))? implode(', ', $list) : ' ';
         }
     }
-    public function onGetType(Event $event, Entity $entity)
+    public function onGetType(EventInterface $event, Entity $entity)
 	{
 		$types = $this->getSelectOptions('Staff.position_types');
 		return array_key_exists($entity->type, $types) ? $types[$entity->type] : $entity->type;
@@ -333,9 +346,9 @@ class StaffPositionTitlesTable extends ControllerActionTable
      * @ticket POCOR-6950
      */
 
-	public function onGetStaffPositionCategoriesId(Event $event, Entity $entity)
+	public function onGetStaffPositionCategoriesId(EventInterface $event, Entity $entity)
 	{
-		$StaffPositionCategories = TableRegistry::get('Staff.StaffPositionCategories');
+		$StaffPositionCategories = TableRegistry::getTableLocator()->get('Staff.StaffPositionCategories');
             $list = $StaffPositionCategories
                 ->find('list')
                 ->find('order')
@@ -345,42 +358,62 @@ class StaffPositionTitlesTable extends ControllerActionTable
             return (!empty($list))? implode(', ', $list) : ' ';
 	}
 
-	public function afterSave(Event $event, Entity $entity, ArrayObject $options)
+	public function afterSave(EventInterface $event, Entity $entity, ArrayObject $options)
 	{
 		$this->setAllPositionGrades($entity);
 
-		if (!$entity->isNew() && $entity->isDirty('security_role_id')) {
-			$oldRoleId = $entity->getOriginal('security_role_id');
-			$newRoleId = $entity->security_role_id;
-			$titleId = $entity->id;
-
-			$this->startUpdateRoles($newRoleId, $titleId);
+		//POCOR-9588
+		if (!$entity->isNew() && $entity->getOriginal('security_role_id') != $entity->security_role_id) {
+		    $oldRoleId = $entity->getOriginal('security_role_id');
+		    $newRoleId = $entity->security_role_id;
+		    $titleId = $entity->id;
+		    $this->startUpdateRoles($newRoleId, $titleId);
 		}
 	}
 
-	private function setAllPositionGrades($entity)
-	{
-		if ($entity->has('position_grade_selection') && $entity->position_grade_selection == self::SELECT_ALL_POSITION_GRADES) {
-			$StaffPositionTitlesGrades = TableRegistry::get('Institution.StaffPositionTitlesGrades');
-			$entityId = $entity->id;
+    private function setAllPositionGrades(Entity $entity): void
+    {
+//        Log::debug('[setAllPositionGrades] Entity ID: ' . $entity->id);
+//        Log::debug('[setAllPositionGrades] position_grade_selection: ' . json_encode($entity->position_grade_selection ?? null));
 
-			$data = [
-				'staff_position_title_id' => $entityId,
-				'staff_position_grade_id' => self::SELECT_ALL_POSITION_GRADES
-			];
+        if (
+            $entity->has('position_grade_selection') &&
+            $entity->position_grade_selection == self::SELECT_ALL_POSITION_GRADES
+        ) {
+            $StaffPositionTitlesGrades = TableRegistry::getTableLocator()->get('Institution.StaffPositionTitlesGrades');
+            $entityId = $entity->id;
 
-			$staffPositionTitlesGradesEntity = $StaffPositionTitlesGrades->newEntity($data);
+//            Log::debug('[setAllPositionGrades] Deleting all existing grades for this title');
+            $StaffPositionTitlesGrades->deleteAll([
+                'staff_position_title_id' => $entityId
+            ]);
 
-			if ($StaffPositionTitlesGrades->save($staffPositionTitlesGradesEntity)) {
-			} else {
-				$StaffPositionTitlesGrades->log($staffPositionTitlesGradesEntity->errors(), 'debug');
-			}
-		}
-	}
+            $data = [
+                'staff_position_title_id' => $entityId,
+                'staff_position_grade_id' => self::SELECT_ALL_POSITION_GRADES
+            ];
+
+//            Log::debug('[setAllPositionGrades] Inserting SELECT_ALL row: ' . json_encode($data));
+
+            $newEntity = $StaffPositionTitlesGrades->newEntity($data);
+
+            if (!$StaffPositionTitlesGrades->save($newEntity)) {
+                Log::debug('[setAllPositionGrades] Save failed: ' . json_encode($newEntity->getErrors()));
+            }
+//            else {
+//                Log::debug('[setAllPositionGrades] SELECT_ALL row saved successfully.');
+//            }
+        }
+//        else {
+//            Log::debug('[setAllPositionGrades] Skipped — position_grade_selection is not SELECT_ALL');
+//        }
+    }
+
+
 
     public function checkIsSelectAll($entity)
     {
-        $StaffPositionTitlesGrades = TableRegistry::get('Institution.StaffPositionTitlesGrades');
+        $StaffPositionTitlesGrades = TableRegistry::getTableLocator()->get('Institution.StaffPositionTitlesGrades');
 
         $isSelectAll = $StaffPositionTitlesGrades
             ->find()
@@ -413,7 +446,7 @@ class StaffPositionTitlesTable extends ControllerActionTable
 	}
 
 	public function checkIfRunning($titleId) {
-		$SystemProcesses = TableRegistry::get('SystemProcesses');
+		$SystemProcesses = TableRegistry::getTableLocator()->get('SystemProcesses');
 		$runningProcess = $SystemProcesses->getRunningProcesses('Institution.StaffPositionTitles');
 		foreach ($runningProcess as $process) {
 			$param = json_decode($process['params']);
@@ -425,7 +458,7 @@ class StaffPositionTitlesTable extends ControllerActionTable
 	}
 
 	public function checkIfError($titleId) {
-		$SystemProcesses = TableRegistry::get('SystemProcesses');
+		$SystemProcesses = TableRegistry::getTableLocator()->get('SystemProcesses');
 		$runningProcess = $SystemProcesses->getErrorProcesses('Institution.StaffPositionTitles');
 		foreach ($runningProcess as $process) {
 			$param = json_decode($process['params']);
@@ -442,7 +475,7 @@ class StaffPositionTitlesTable extends ControllerActionTable
 		return $events;
 	}
 
-	public function shellRestartUpdateRole(Event $event, $systemProcessId, $executedCount, $params) {
+	public function shellRestartUpdateRole(EventInterface $event, $systemProcessId, $executedCount, $params) {
 		$decodedParam = json_decode($params);
 		$newRoleId = $decodedParam->newRoleId;
 		$titleId = $decodedParam->titleId;
@@ -455,8 +488,8 @@ class StaffPositionTitlesTable extends ControllerActionTable
 	}
 
 	public function securityRolesUpdates($newRoleId, $titleId) {
-		$SecurityGroupUsersTable = TableRegistry::get('Security.SecurityGroupUsers');
-		$InstitutionStaffTable = TableRegistry::get('Institution.Staff');
+		$SecurityGroupUsersTable = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
+		$InstitutionStaffTable = TableRegistry::getTableLocator()->get('Institution.Staff');
 
 		while (true) {
 			$subQuery = $InstitutionStaffTable->find()
@@ -524,9 +557,9 @@ class StaffPositionTitlesTable extends ControllerActionTable
      * @usage  Used to fetch principal and vice principal code
      * @author Ehteram
      * @ticket POCOR-9208
-	 * Reason to update this code; Principal may have diffrent name in some ENV 
+	 * Reason to update this code; Principal may have diffrent name in some ENV
      */
-	public function getPrincipalRoleId()
+	public function getPrincipalRoleId_old()
     {
         $principalData = $this->find()
             ->select([$this->getPrimaryKey()])
@@ -555,6 +588,30 @@ class StaffPositionTitlesTable extends ControllerActionTable
         return (!empty($principalData))? $principalData->id: null;
     }
 
+	/**
+     * @usage  Used to fetch principal code based on security role id and name
+      * @author Prajakta
+     * @ticket POCOR-9413
+	 * @ticket POCOR-9442
+	 * Reason to update this code: Principal may have diffrent name in some ENV and also security role id is mandatory to fetch correct principal role
+     */
+	public function getPrincipalRoleId($staffRoleId = null)
+	{
+		$query = $this->find()
+			->select([$this->getPrimaryKey()])
+			->where(function ($exp, $q) {
+				return $exp->like($this->aliasField('name'), '%Principal%');
+			});
+
+		if (!empty($staffRoleId)) {
+			$query->andWhere([$this->aliasField('security_role_id') => $staffRoleId]);
+		}
+
+		$principalData = $query->all();
+
+		return !empty($principalData) ? $principalData->extract('id')->toList() : [];
+	}
+
 	public function getDeputyPrincipalRoleId()
     {
         $deputyPrincipalData = $this->find()
@@ -566,19 +623,60 @@ class StaffPositionTitlesTable extends ControllerActionTable
 	}
 
 
-	public function beforeSave(Event $event, Entity $entity, ArrayObject $options)
+    public function beforeSave(EventInterface $event, Entity $entity, ArrayObject $options)
+    {
+        $connection = $this->getConnection();
+        $connection->getDriver()->enableAutoQuoting();
+//        Log::debug('[beforeSave] Entity ID: ' . $entity->id);
+//        Log::debug('[beforeSave] Incoming position_grades: ' . json_encode($entity->position_grades ?? null));
+//        Log::debug('[beforeSave] position_grade_selection: ' . json_encode($entity->position_grade_selection ?? null));
+
+        $grades = $entity->position_grades ?? [];
+
+        // Normalize: extract IDs from entities or arrays
+        $selectedGradeIds = array_map(function ($grade) {
+            return is_array($grade) ? ($grade['id'] ?? null) : ($grade->id ?? null);
+        }, $grades);
+
+        $selectedGradeIds = array_filter($selectedGradeIds); // Remove nulls
+
+//        Log::debug('[beforeSave] Extracted grade IDs: ' . json_encode($selectedGradeIds));
+
+        $hasSelectAll = in_array(self::SELECT_ALL_POSITION_GRADES, $selectedGradeIds);
+        $hasSomeRealGrades = !empty($selectedGradeIds) && !$hasSelectAll;
+
+        $StaffPositionTitlesGrades = TableRegistry::getTableLocator()->get('Institution.StaffPositionTitlesGrades');
+
+        // Remove -1 if some real grades are selected
+        if ($hasSomeRealGrades  && !empty($entity->id)){
+//            Log::debug('[beforeSave] Real grades selected — removing -1 if it exists');
+            $StaffPositionTitlesGrades->deleteAll([
+                'staff_position_title_id' => $entity->id,
+                'staff_position_grade_id' => self::SELECT_ALL_POSITION_GRADES
+            ]);
+        }
+
+        // Remove all real grades if SELECT_ALL is selected
+        if ($hasSelectAll) {
+//            Log::debug('[beforeSave] SELECT_ALL selected — removing all other grades for this title');
+            $StaffPositionTitlesGrades->deleteAll([
+                'staff_position_title_id' => $entity->id,
+                'staff_position_grade_id !=' => self::SELECT_ALL_POSITION_GRADES
+            ]);
+
+            // Overwrite incoming to only keep -1 (if needed)
+            $entity->position_grades = [['id' => self::SELECT_ALL_POSITION_GRADES]];
+        }
+    }
+
+
+    public function beforeDelete(EventInterface $event, Entity $entity)
     {
         $connection = $this->getConnection();
         $connection->getDriver()->enableAutoQuoting();
     }
 
-    public function beforeDelete(Event $event, Entity $entity)
-    {
-        $connection = $this->getConnection();
-        $connection->getDriver()->enableAutoQuoting();
-    }
-
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize = true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize = true)
     {
         switch ($field) {
             case 'modified':

@@ -4,7 +4,7 @@ namespace Student\Controller;
 
 use App\Controller\AppController;
 use ArrayObject;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\ORM\Query;
 use Cake\ORM\Table;
 use Cake\Log\Log;
@@ -71,14 +71,15 @@ class StudentsController extends AppController
             'Extracurriculars' => ['className' => 'Student.Extracurriculars', 'actions' => ['index', 'add', 'edit', 'remove', 'view']],//POCOR-6700
 //            'History' => ['className' => 'User.UserActivities', 'actions' => ['index']], //POCOR-7485 cakephp4 use as a function
             'ImportStudents' => ['className' => 'Student.ImportStudents', 'actions' => ['index', 'add']],
+            'ImportStaffQualifications' => ['className' => 'Staff.ImportStaffQualifications', 'actions' => ['add']], //POCOR-9584: register so Import button from Students > Qualifications works
         ];
 
         $this->loadComponent('User.Image');
         $this->loadComponent('Institution.InstitutionAccessControl');
         $this->attachAngularModules();
 
-        $this->loadModel('User.UserBodyMasses');
-        $this->loadModel('User.UserInsurances');
+        $this->UserBodyMasses = $this->fetchTable('User.UserBodyMasses');
+        $this->UserInsurances = $this->fetchTable('User.UserInsurances');
 
         $this->set('contentHeader', 'Students');
 
@@ -389,8 +390,8 @@ class StudentsController extends AppController
     public
     function getAcademicTabElements($options = [])
     {
-        //$tabElements = TableRegistry::get('Institution.StudentUser')->getAcademicTabElementsNew($options);//PCOOR-8388
-        $this->loadModel('Institution.StudentUser');//PCOOR-8388
+        //$tabElements = TableRegistry::getTableLocator()->get('Institution.StudentUser')->getAcademicTabElementsNew($options);//PCOOR-8388
+        $this->StudentUser = $this->fetchTable('Institution.StudentUser');//PCOOR-8388
         $tabElements = $this->StudentUser->getAcademicTabElements($options, $this);//PCOOR-8388
         return $tabElements;
     }
@@ -444,7 +445,7 @@ class StudentsController extends AppController
     /**
      * common function to get institution id
      * @return string|null
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public
     function getInstitutionID($debugString = "")
@@ -526,7 +527,7 @@ class StudentsController extends AppController
 
 
             // Start POCOR-5188
-            $manualTable = TableRegistry::get('Manuals');
+            $manualTable = TableRegistry::getTableLocator()->get('Manuals');
             $ManualContent = $manualTable->find()->select(['url'])->where([
                 $manualTable->aliasField('function') => 'Examinations',
                 $manualTable->aliasField('module') => 'Institutions',
@@ -544,8 +545,9 @@ class StudentsController extends AppController
         }
     }
 
-    public function beforeFilter(Event|\Cake\Event\EventInterface $event)
+    public function beforeFilter(EventInterface $event)
     {
+        $StudentUser = TableRegistry::getTableLocator()->get('Institution.StudentUser');
         parent::beforeFilter($event);
         $isInstitutionIDSkipped = $this->isStudentIDSkipped();
         if ($isInstitutionIDSkipped) {
@@ -596,9 +598,9 @@ class StudentsController extends AppController
                     $id = $checkStudentId;
                 }
             }
-            if ($this->StudentUser->exists([$this->StudentUser->getPrimaryKey() => $id])) {
+            if ($StudentUser->exists([$StudentUser->getPrimaryKey() => $id])) {
 
-                $entity = $this->StudentUser->get($id);
+                $entity = $StudentUser->get($id);
                 $queryString = $this->getQueryString();
                 $name = $entity->name;
                 $header = $action == 'Assessments' ? $name . ' - ' . __('Assessments') : $name . ' - ' . __('Overview');
@@ -638,6 +640,12 @@ class StudentsController extends AppController
         if ($furtherAction == 'image' || $furtherAction == 'download' || $furtherAction == 'ajaxReferrerAutocomplete') {
             return true;
         }
+        //POCOR-9584: start - skip student ID guard for import sub-actions (ImportStaffQualifications)
+        $importAliases = ['ImportStaffQualifications'];
+        if (in_array($action, $importAliases)) {
+            return true;
+        }
+        //POCOR-9584: end
 //        $this->log(print_r($request,true), debug);
         return false;
     }
@@ -746,9 +754,9 @@ class StudentsController extends AppController
 //        return $this->TabPermission->checkTabPermission($tabElements);
 //    }
 
-    public function onInitialize(Event $event, Table $model, ArrayObject $extra)
+    public function onInitialize(EventInterface $event, Table $model, ArrayObject $extra)
     {
-
+        $StudentUser = TableRegistry::getTableLocator()->get('Institution.StudentUser');
         $isInstitutionIndex = $this->isStudentIDSkipped();
         if ($isInstitutionIndex) {
             return;
@@ -767,8 +775,8 @@ class StudentsController extends AppController
 
 
         if ($studentID) { // POCOR-9061
-            if ($this->StudentUser->exists([$this->StudentUser->getPrimaryKey() => $studentID])) {
-                $entity = $this->StudentUser->get($studentID);
+            if ($StudentUser->exists([$StudentUser->getPrimaryKey() => $studentID])) {
+                $entity = $StudentUser->get($studentID);
                 $name = $entity->name;
             }
             $header = '';
@@ -780,7 +788,7 @@ class StudentsController extends AppController
                  $userId  = $this->getUserID();
                 }
                 $session->write('Student.Students.id', $userId);
-                $student = $this->StudentUser->get($userId);
+                $student = $StudentUser->get($userId);
                 $session->write('Student.Students.name', $student->name);
             } catch (\Exception $exception) {
                 $userId = null;
@@ -794,7 +802,7 @@ class StudentsController extends AppController
                 $institutionIds = $session->read('AccessControl.Institutions.ids');
                 $studentId = $this->getStudentID();
                 $enrolledStatus = false;
-                $InstitutionStudentsTable = TableRegistry::get('Institution.Students');
+                $InstitutionStudentsTable = TableRegistry::getTableLocator()->get('Institution.Students');
                  foreach ($institutionIds as $id) {
                     $enrolledStatus = $InstitutionStudentsTable->checkEnrolledInInstitution($studentId, $id);
                     if ($enrolledStatus) {
@@ -863,7 +871,7 @@ class StudentsController extends AppController
     function getStatusPermission($model)
     {
         $institutionId = $this->getInstitutionID();
-        $Institutions = TableRegistry::get('Institution.Institutions');
+        $Institutions = TableRegistry::getTableLocator()->get('Institution.Institutions');
         $isActive = $Institutions->isActive($institutionId);
 
         // institution status is INACTIVE
@@ -883,13 +891,13 @@ class StudentsController extends AppController
     }
 
     public
-    function beforeQuery(Event $event, Table $model, Query $query, ArrayObject $extra)
+    function beforeQuery(EventInterface $event, Table $model, Query $query, ArrayObject $extra)
     {
         $this->beforePaginate($event, $model, $query, $extra);
     }
 
     public
-    function beforePaginate(Event $event, Table $model, Query $query, ArrayObject $options)
+    function beforePaginate(EventInterface $event, Table $model, Query $query, ArrayObject $options)
     {
         $session = $this->request->getSession();
         // POCOR-8014-n
@@ -1029,7 +1037,7 @@ class StudentsController extends AppController
         }
 
         $InstitutionStudents =
-            TableRegistry::get('Institution.InstitutionStudents')
+            TableRegistry::getTableLocator()->get('Institution.InstitutionStudents')
                 ->find()
                 ->where([
                     'InstitutionStudents.student_id' => $userId
@@ -1038,11 +1046,11 @@ class StudentsController extends AppController
                 ->first();
 
         $institutionId = $InstitutionStudents['institution_id'];
-        $academicPeriodId = TableRegistry::get('AcademicPeriod.AcademicPeriods')
+        $academicPeriodId = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods')
             ->getCurrent();
 
         $InstitutionClassStudentsResult =
-            TableRegistry::get('Institution.InstitutionClassStudents')
+            TableRegistry::getTableLocator()->get('Institution.InstitutionClassStudents')
                 ->find()
                 ->where([
                     'academic_period_id' => $academicPeriodId,
@@ -1054,26 +1062,28 @@ class StudentsController extends AppController
 
         $institutionClassId = (!empty($InstitutionClassStudentsResult)) ? $InstitutionClassStudentsResult['institution_class_id'] : 0;
 
-        $ScheduleTimetables = TableRegistry::get('Schedule.ScheduleTimetables')
+        //POCOR-9594: start - fetch ALL published timetables (one per term+shift), not just the first
+        $ScheduleTimetables = TableRegistry::getTableLocator()->get('Schedule.ScheduleTimetables')
             ->find()
+            ->contain(['ScheduleTerms', 'ScheduleIntervals.Shifts.ShiftOptions'])
             ->where([
-                'academic_period_id' => $academicPeriodId,
-                'institution_class_id' => $institutionClassId,
-                'institution_id' => $institutionId,
-                'status' => 2
+                'ScheduleTimetables.academic_period_id' => $academicPeriodId,
+                'ScheduleTimetables.institution_class_id' => $institutionClassId,
+                'ScheduleTimetables.institution_id' => $institutionId,
+                'ScheduleTimetables.status' => 2
             ])
-            ->enableHydration(false)
-            ->first();
+            ->order(['ScheduleTerms.name', 'ShiftOptions.name'])
+            ->toArray();
+        //POCOR-9594: end
 
         $this->set('userId', $userId);
-        $timetable_id = (isset($ScheduleTimetables['id'])) ? $ScheduleTimetables['id'] : 0;
-        $this->set('timetable_id', $timetable_id);
+        $this->set('timetables', $ScheduleTimetables); //POCOR-9594: pass all timetables
         $this->set('academicPeriodId', $academicPeriodId);
         $this->set('institutionDefaultId', $institutionId);
-        $this->set('ngController', 'StudentTimetableCtrl as $ctrl');
+        // ngController intentionally not set — each timetable block renders its own ng-controller instance //POCOR-9594
 
         // Start POCOR-5188
-        $manualTable = TableRegistry::get('Manuals');
+        $manualTable = TableRegistry::getTableLocator()->get('Manuals');
         $ManualContent = $manualTable->find()->select(['url'])->where([
             $manualTable->aliasField('function') => 'Students',
             $manualTable->aliasField('module') => 'Institutions',

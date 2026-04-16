@@ -6,10 +6,16 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use App\Traits\InstitutionScope;
 
+use App\Models\Concerns\WebhookQueueTrait;
 class InstitutionClasses extends Model
 {
     use HasFactory;
     use InstitutionScope;
+
+
+    // POCOR-9257: Configure webhook events
+    use WebhookQueueTrait;
+    protected $webhookEvents = ['created', 'updated', 'deleted'];
     // ✅ Allow mass assignment
     protected $fillable = ['id', 'name', 'class_number', 'capacity', 'total_male_students', 'total_female_students', 'staff_id', 'institution_shift_id', 'institution_id', 'institution_unit_id', 'institution_course_id', 'academic_period_id', 'modified_user_id', 'modified', 'created_user_id', 'created', 'staff_id', 'institution_shift_id', 'institution_id', 'institution_unit_id', 'institution_course_id', 'academic_period_id', 'modified_user_id', 'created_user_id'];
     // ✅ Treat 'modified' and 'created' as timestamps
@@ -284,4 +290,55 @@ public function _swaggerDelete() {}
     {
         return $this->hasMany(InstitutionSubjectStudents::class, 'institution_class_id', 'id');
     }
+
+    /**
+     * POCOR-9461 start
+     * @return void
+     */
+    public function updateStudentCountsIfNeeded(): void
+    {
+        $maleCount = $this->getMaleStudentCount();
+        $femaleCount = $this->getFemaleStudentCount();
+
+        $hasChanged = false;
+
+        if ($this->total_male_students !== $maleCount) {
+            $this->total_male_students = $maleCount;
+            $hasChanged = true;
+        }
+
+        if ($this->total_female_students !== $femaleCount) {
+            $this->total_female_students = $femaleCount;
+            $hasChanged = true;
+        }
+
+        if ($hasChanged) {
+            $this->save();
+        }
+    }
+
+    public function getMaleStudentCount(): int
+    {
+        return $this->students()
+            ->whereHas('securityUser', fn($q) => $q->where('gender_id', 1))
+            ->whereHas('status', fn($q) => $q->whereNotIn('code', ['TRANSFERRED', 'WITHDRAWN']))
+            ->count();
+    }
+
+    public function getFemaleStudentCount(): int
+    {
+        return $this->students()
+            ->whereHas('securityUser', fn($q) => $q->where('gender_id', 2))
+            ->whereHas('status', fn($q) => $q->whereNotIn('code', ['TRANSFERRED', 'WITHDRAWN']))
+            ->count();
+    }
+
+    public static function afterFetchResults($collection)
+    {
+        return $collection->map(function ($class) {
+            $class->updateStudentCountsIfNeeded();
+            return $class;
+        });
+    }
+    // POCOR-9461 end
 }

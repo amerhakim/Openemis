@@ -3,7 +3,7 @@ namespace SpecialNeeds\Model\Table;
 
 use ArrayObject;
 use App\Model\Table\ControllerActionTable;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Http\ServerRequest;
 use Cake\ORM\Entity;
 use Cake\ORM\Query;
@@ -57,14 +57,10 @@ class SpecialNeedsDiagnosticsTable extends ControllerActionTable
                 'rule' => ['maxLength', self::COMMENT_MAX_LENGTH],
                 'message' => __('Comment must not be more then '.self::COMMENT_MAX_LENGTH.' characters.')
                 ])
-                ->add('date',
-                 'ruleCheckInputWithinRange',
-                     ['rule' => ['checkInputWithinCurrentAcademicRange', 'date_of_behaviour']]
-                )
-                ;
+                ; //POCOR-9584: Removed academic period range validation
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize = true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize = true)
     {
         switch ($field) {
             case 'special_needs_diagnostics_type_id':
@@ -76,39 +72,55 @@ class SpecialNeedsDiagnosticsTable extends ControllerActionTable
         }
     }
 
-    public function onUpdateFieldSpecialNeedsDiagnosticsTypeId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldSpecialNeedsDiagnosticsTypeId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         $attr['onChangeReload'] = true;
         return $attr;
     }
 
-    public function onUpdateFieldSpecialNeedsDiagnosticsDegreeId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldSpecialNeedsDiagnosticsDegreeId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'add' || $action == 'edit') {
-            if($action == 'add'){
-                $degreeId = $this->request->getData()['SpecialNeedsDiagnostics']['special_needs_diagnostics_type_id'];
-                $SpecialNeedsDiagnosticsDegree = TableRegistry::get('SpecialNeeds.SpecialNeedsDiagnosticsDegree');
-                $degreeListOptions = $SpecialNeedsDiagnosticsDegree->getDegreeList($degreeId);
-                        
-                $attr['type'] = 'select';
+            $SpecialNeedsDiagnosticsDegree = TableRegistry::getTableLocator()->get('SpecialNeeds.SpecialNeedsDiagnosticsDegree');
 
-                $attr['placeholder'] = __('--Select--');
+            if (!isset($attr['attr'])) {
+                $attr['attr'] = [];
+            }
+
+            $attr['type'] = 'select';
+            $attr['placeholder'] = __('--Select--');
+            $attr['onChangeReload'] = true;
+
+            if($action == 'add'){
+                //POCOR-9584: start - Get degree type from posted data
+                $degreeId = $this->request->getData()['SpecialNeedsDiagnostics']['special_needs_diagnostics_type_id'];
+                $degreeListOptions = $SpecialNeedsDiagnosticsDegree->getDegreeList($degreeId);
                 $attr['attr']['options'] = $degreeListOptions;
-                $attr['onChangeReload'] = true;
+                //POCOR-9584: end
             }else{
+                //POCOR-9584: start - Get degree type from entity for edit mode
+                $typeId = $attr['entity']->special_needs_diagnostics_type_id;
+                if (!empty($typeId)) {
+                    $degreeListOptions = $SpecialNeedsDiagnosticsDegree->getDegreeList($typeId);
+                    if (!empty($degreeListOptions)) {
+                        $attr['attr']['options'] = $degreeListOptions;
+                    }
+                }
                 $attr['value'] = $attr['entity']->special_needs_diagnostics_degree_id;
+                //POCOR-9584: end
             }
             return $attr;
         }
     }
 
-    public function indexBeforeAction(Event $event, ArrayObject $extra)
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('comment', ['visible' => false]);
         $this->field('date', ['visible' => false]);
         $this->field('name', ['visible' => false]);
         $this->field('file_name', ['visible' => false]);
         $this->field('file_content', ['visible' => false]);
+        $this->field('security_user_id', ['visible' => false]); //POCOR-9584: Hide security_user_id in index
         $this->field('special_needs_diagnostics_type_id', ['type' => 'pg_select(connection, table_name, assoc_array)']);
         $this->field('special_needs_diagnostics_degree_id', ['type' => 'pg_select(connection, table_name, assoc_array)']);
         $this->setFieldOrder(['special_needs_diagnostics_type_id','special_needs_diagnostics_level_id']);
@@ -134,17 +146,17 @@ class SpecialNeedsDiagnosticsTable extends ControllerActionTable
 		// End POCOR-5188
     }
 
-    public function viewAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function viewAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         $this->setupFields($entity);
     }
 
-    public function addAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function addAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         $this->setupFields($entity);
     }
 
-    public function editAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function editAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         $this->setupFields($entity);
     }
@@ -156,11 +168,12 @@ class SpecialNeedsDiagnosticsTable extends ControllerActionTable
         $this->field('comment', ['type' => 'text']);
         $this->field('file_name', ['type' => 'hidden', 'visible' => ['add' => true, 'view' => true, 'edit' => true]]);
         $this->field('file_content', ['null' => true, 'attr' => ['label' => __('Attachment')], 'visible' => ['add' => true, 'view' => true, 'edit' => true]]); //Modify for POCOR-7147
+        $this->field('security_user_id', ['type' => 'hidden']); //POCOR-9584: Hidden - automatically set from getUserID()
 
         $this->setFieldOrder(['date', 'special_needs_diagnostics_type_id','special_needs_diagnostics_degree_id', 'file_name', 'file_content', 'comment']);
     }
 
-    public function beforeMarshal(Event $event, ArrayObject $data, ArrayObject $options)
+    public function beforeMarshal(EventInterface $event, ArrayObject $data, ArrayObject $options)
     {
         $sentData = $this->request->getData();
         $alias = $this->getAlias();
@@ -198,7 +211,7 @@ class SpecialNeedsDiagnosticsTable extends ControllerActionTable
         }
     }
 
-    public function onExcelBeforeQuery(Event $event, ArrayObject $settings, Query $query)
+    public function onExcelBeforeQuery(EventInterface $event, ArrayObject $settings, Query $query)
     {
         $userId = $this->getUserID();
         $query
@@ -207,7 +220,7 @@ class SpecialNeedsDiagnosticsTable extends ControllerActionTable
         ]);
     }
 
-    public function onExcelUpdateFields(Event $event, ArrayObject $settings, ArrayObject $fields)
+    public function onExcelUpdateFields(EventInterface $event, ArrayObject $settings, ArrayObject $fields)
     {
         $extraField[] = [
             'key' => '',
@@ -249,12 +262,12 @@ class SpecialNeedsDiagnosticsTable extends ControllerActionTable
     }
 
     // Start POCOR-7467
-    public function indexBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function indexBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
         $monthOptions = ['1'=> '1', '2'=> '2','3'=> '3','4'=> '4', '5'=> '5', '6'=> '6','7'=> '7','8'=> '8','9'=> '9','10'=> '10', '11'=>'11', '12'=> '12'];
         $monthOptions = ['-1' => '-- ' . __('Select Month') . ' --'] + $monthOptions;    
         $selectedmonth = !is_null($this->request->getQuery('month')) ? $this->request->getQuery('month') : '-1';
-        $AcademicPeriods = TableRegistry::get('AcademicPeriod.AcademicPeriods');
+        $AcademicPeriods = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
         $periodsOptions = $AcademicPeriods
                     ->find('list', ['keyField' => 'start_year', 'valueField' => 'start_year'])
                     ->order([$AcademicPeriods->aliasField('start_year') => 'DESC']);
@@ -289,4 +302,18 @@ class SpecialNeedsDiagnosticsTable extends ControllerActionTable
     }
 
     // End POCOR-7467
+
+    //POCOR-9584: start - Automatically set security_user_id from getUserID()
+    public function addBeforeSave(EventInterface $event, Entity $entity, ArrayObject $data)
+    {
+        // Decoded from query string: handles staff_id, student_id, or security_user_id depending on calling controller
+        $entity->security_user_id = $this->getUserID();
+    }
+
+    public function editBeforeSave(EventInterface $event, Entity $entity, ArrayObject $data)
+    {
+        // Ensures security_user_id cannot be changed by users
+        $entity->security_user_id = $this->getUserID();
+    }
+    //POCOR-9584: end
 }

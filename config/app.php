@@ -169,8 +169,8 @@ return [
      */
     //POCOR-8626 -- Added ignoredDeprecationPaths for deprecation warnings.
     'Error' => [
-        'errorLevel' => E_ALL & ~E_DEPRECATED & ~E_NOTICE & ~E_WARNING ,
-        'exceptionRenderer' => 'Cake\Error\ExceptionRenderer',
+        'errorLevel' => E_ALL & ~E_DEPRECATED & ~E_NOTICE & ~E_WARNING,
+        'exceptionRenderer' => 'Cake\Error\Renderer\WebExceptionRenderer',
         'skipLog' => [],
         'log' => true,
         'trace' => true,

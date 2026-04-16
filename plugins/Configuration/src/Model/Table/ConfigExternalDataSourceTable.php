@@ -5,7 +5,7 @@ namespace Configuration\Model\Table;
 use App\Model\Table\ControllerActionTable;
 use ArrayObject;
 use Cake\Core\Configure;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Http\ServerRequest;
 use Cake\ORM\Entity;
 use Cake\ORM\Query;
@@ -14,7 +14,10 @@ use Cake\Utility\Inflector;
 use Cake\Utility\Security;
 use Cake\Validation\Validator;
 use Cake\ORM\Table; // POCOR-8849
-use Cake\Log\Log; // POCOR-8849
+use Cake\Log\Log; // POCOR-9118
+use Cake\Datasource\Exception\RecordNotFoundException; // POCOR-9118
+
+// POCOR-8849
 
 class ConfigExternalDataSourceTable extends ControllerActionTable
 {
@@ -27,7 +30,7 @@ class ConfigExternalDataSourceTable extends ControllerActionTable
         parent::initialize($config);
         $this->addBehavior('Configuration.ConfigItems');
         $this->toggle('remove', false);
-        $this->hasMany('WebhookEvents', ['className' => 'Webhook.WebhookEvents', 'dependent' => true, 'cascadeCallBack' => true, 'saveStrategy' => 'replace', 'foreignKey' => 'webhook_id', 'joinType' => 'INNER']);
+//        $this->hasMany('WebhookEvents', ['className' => 'Webhook.WebhookEvents', 'dependent' => true, 'cascadeCallBack' => true, 'saveStrategy' => 'replace', 'foreignKey' => 'webhook_id', 'joinType' => 'INNER']);
     }
 
     public function validationCustom(Validator $validator): Validator
@@ -61,13 +64,48 @@ class ConfigExternalDataSourceTable extends ControllerActionTable
                 ->requirePresence('url')
                 ->requirePresence('application_id')
                 ->requirePresence('secret_code');
-        } elseif ($source == 'OpenEMIS Core') {
+        } elseif ($source == 'Seychelles Civil Status') { // POCOR-9481
             return $validator
+                ->requirePresence('client_id')->notEmptyString('client_id')
+                ->requirePresence('token_uri')->notEmptyString('token_uri')
+                ->requirePresence('api_url')->notEmptyString('api_url')
+                ->requirePresence('client_secret')
+                ->notEmptyString('client_secret', 'Please enter a secret', 'create')
+                // on UPDATE: allow blank so we can restore original
+                ->allowEmptyString('client_secret', null, 'update')
+                ->requirePresence('grant_type')->notEmptyString('grant_type')
+                ->requirePresence('scopes')->notEmptyString('scopes')
+                ->requirePresence('first_name_mapping')->notEmptyString('first_name_mapping')
+                ->requirePresence('last_name_mapping')->notEmptyString('last_name_mapping')
+                ->requirePresence('date_of_birth_mapping')->notEmptyString('date_of_birth_mapping')
+                ->requirePresence('gender_mapping')->notEmptyString('gender_mapping')
+                ->requirePresence('nationality_mapping')->notEmptyString('nationality_mapping');
+        } elseif ($source == 'OpenEMIS Core') {
+            // POCOR-9118 start: refactor validation
+            // username, api_url, identity_type_id as before
+            $validator
                 ->requirePresence('username')
-//                ->requirePresence('password')
-                ->requirePresence('api_url');
-//                ->requirePresence('application_id')
-//                ->requirePresence('secret_code');
+                ->notEmptyString('username')
+                ->requirePresence('api_url')
+                ->notEmptyString('api_url')
+                ->requirePresence('identity_type_id')
+                ->notEmptyString('identity_type_id');
+
+            // password rules:
+            $validator
+                // on CREATE: must be present and non-empty
+                ->requirePresence('password', 'create')
+                ->notEmptyString('password', 'Please enter a password', 'create')
+                // on UPDATE: allow blank so we can restore original
+                ->allowEmptyString('password', null, 'update');
+
+            // api_key rules:
+            $validator
+                ->requirePresence('api_key', 'create')
+                ->notEmptyString('api_key', 'Please enter an API key', 'create')
+                ->allowEmptyString('api_key', null, 'update');
+            return $validator;
+            // POCOR-9118 end
         } else {//POCOR-6930, 7981 Ends
             return $validator
                 ->requirePresence('client_id')
@@ -94,7 +132,7 @@ class ConfigExternalDataSourceTable extends ControllerActionTable
 
     }//POCOR-6930 Ends
 
-    public function beforeAction(Event $event, ArrayObject $extra)
+    public function beforeAction(EventInterface $event, ArrayObject $extra)
     {
         // POCOR-7981 Start
         if ($this->action == 'index') {
@@ -155,15 +193,21 @@ class ConfigExternalDataSourceTable extends ControllerActionTable
         // End POCOR-5188
     }
 
-    public function viewAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function viewAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         $this->field('value', ['visible' => true]);
         // POCOR-7981
         $this->field('attributes', ['type' => 'custom_external_source']);
     }
 
-    public function onGetCustomExternalSourceElement(Event $event, $action, Entity $entity, $attr, $options = [])
+    public function onGetCustomExternalSourceElement(EventInterface $event, $action, Entity $entity, $attr, $options = [])
     {
+// POCOR-9118 start
+        $source = $entity->name;
+
+        $this->field('value', ['visible' => true, 'entity' => $entity]); // POCOR-7981
+        $this->field('value_selection', ['visible' => false]); //POCOR-7981 not used field
+// POCOR-9118 end
         $tableHeaders = [__('Attribute Name'), __('Value')];
         $tableCells = [];
         $ExternalDataSourceAttributes = self::getDynamicTableInstance('Configuration.ExternalDataSourceAttributes'); // POCOR-8849
@@ -180,12 +224,47 @@ class ConfigExternalDataSourceTable extends ControllerActionTable
         if (isset($attributes['private_key'])) {
             unset($attributes['private_key']);
         }
+        if (isset($attributes['password'])) { // POCOR-8849
+            $attributes['password'] = '*****'; // POCOR-8849
+        } // POCOR-8849
+        if ($action == 'view') { //  POCOR-9118 start
 
-        if ($action == 'view') {
-            if (isset($attributes['password'])) { // POCOR-8849
-                $attributes['password'] = '*****'; // POCOR-8849
-            } // POCOR-8849
-
+            if ($source == 'OpenEMIS Core') {
+                if (isset($attributes['api_key'])) {
+                    $attributes['api_key'] = '*****';
+                }
+                $attributes['identity_type_id'] = $this->getRelatedName('FieldOption.IdentityTypes', $attributes['identity_type_id']);
+                unset($attributes['first_name_mapping']);
+                unset($attributes['middle_name_mapping']);
+                unset($attributes['third_name_mapping']);
+                unset($attributes['last_name_mapping']);
+                unset($attributes['date_of_birth_mapping']);
+                unset($attributes['external_reference_mapping']);
+                unset($attributes['identity_number_mapping']);
+                unset($attributes['nationality_mapping']);
+                unset($attributes['gender_mapping']);
+                unset($attributes['identity_type_mapping']);
+                unset($attributes['address_mapping']);
+                unset($attributes['postal_mapping']);
+                unset($attributes['public_key']);
+                unset($attributes['user_endpoint_uri']);
+                // POCOR-9118 end
+            }
+            if ($source == 'Seychelles Civil Status') { // POCOR-9481
+                if (isset($attributes['client_secret'])) {
+                    $attributes['client_secret'] = '*****';
+                }
+                unset($attributes['middle_name_mapping']);
+                unset($attributes['third_name_mapping']);
+                unset($attributes['external_reference_mapping']);
+                unset($attributes['identity_number_mapping']);
+                unset($attributes['identity_type_mapping']);
+                unset($attributes['address_mapping']);
+                unset($attributes['postal_mapping']);
+                unset($attributes['public_key']);
+                unset($attributes['user_endpoint_uri']);
+                // POCOR-9118 end
+            }
             foreach ($attributes as $key => $obj) {
                 $rowData = [];
                 $rowData[] = __(Inflector::humanize($key));
@@ -199,7 +278,31 @@ class ConfigExternalDataSourceTable extends ControllerActionTable
         return $event->getSubject()->renderElement('Configuration.external_data_source', ['attr' => $attr]); // POCOR-8849
     }
 
-    public function onUpdateFieldValue(Event $event, array $attr, $action, ServerRequest $request) // POCOR-8849
+    /**
+     * // POCOR-8985
+     * common proc to show related field in the index table
+     * @param $tableName
+     * @param $relatedField
+     * @return string
+     *
+     *     POCOR-9118
+     */
+    public function getRelatedName($tableName, $relatedField)
+    {
+        if (!$relatedField) {
+            return "";
+        }
+        $Table = TableRegistry::getTableLocator()->get($tableName);
+        try {
+            $related = $Table->get($relatedField);
+            $name = strval($related->name);
+            return $name;
+        } catch (RecordNotFoundException $e) {
+            return $relatedField;
+        }
+    }
+
+    public function onUpdateFieldValue(EventInterface $event, array $attr, $action, ServerRequest $request) // POCOR-8849
     {
         // POCOR-7981 START
         if (in_array($action, ['edit'])) {
@@ -219,7 +322,23 @@ class ConfigExternalDataSourceTable extends ControllerActionTable
         return $attr;
     }
 
-    public function editBeforePatch(Event $event, Entity $entity, ArrayObject $requestData, ArrayObject $patchOption, ArrayObject $extra)
+    /** POCOR-9118
+     *
+     **/
+    public function onUpdateFieldIdentityTypeId(EventInterface $event, array $attr, $action, ServerRequest $request)
+    {
+
+        $IdentityTypesTable = TableRegistry::getTableLocator()->get('FieldOption.IdentityTypes');
+        $identityTypes  = $IdentityTypesTable
+            ->find('list')
+            ->toArray();
+
+        $attr['options'] = $identityTypes;
+
+        return $attr;
+    }
+
+    public function editBeforePatch(EventInterface $event, Entity $entity, ArrayObject $requestData, ArrayObject $patchOption, ArrayObject $extra)
     {
         // POCOR-7981 START
         $alias = $this->getAlias(); // POCOR-8849
@@ -271,44 +390,61 @@ class ConfigExternalDataSourceTable extends ControllerActionTable
         // POCOR-7981 END
     }
 
-    public function editAfterSave(Event $event, Entity $entity, ArrayObject $patchOption, ArrayObject $extra)
+    public function editAfterSave(EventInterface $event, Entity $entity, ArrayObject $patchOption, ArrayObject $extra)
     {
         //POCOR-6930, 7981 Starts
-        $errors = $entity->getErrors(); // POCOR-8849
-//        dd(['entity' => $entity, 'patchOption' => $patchOption]);
         $source = $entity->name;
-        if(empty($entity->password)){
-            $entity->password = $entity->getOriginal('password');
-        }
-        if(empty($entity->api_key)){
-            $entity->api_key = $entity->getOriginal('api_key');
-        }
+
+// POCOR-9118 Gather and clean up validation errors
+        $errors = $entity->getErrors();
+
+// If there are remaining errors, format and display them
         if (!empty($errors)) {
-            $errorMessage = 'Please enter the required details.';
-            //POCOR-7981:starts
-            $error_prefix = __CLASS__ . ':' . __FILE__ . __FUNCTION__ . __LINE__;
-            $this->log($error_prefix);
-            $this->log($errorMessage);
-            $this->log($errors);
-            //POCOR-7981:ends
-            $this->Alert->error('general.externalSourceDataErr', ['reset' => true]);
+            $messages = [];
+
+            foreach ($errors as $field => $rules) {
+                foreach ($rules as $rule => $message) {
+                    if ($rule === '_empty') {
+                        // Convert field_name to “Field Name”
+                        $label = Inflector::humanize($field);
+                        $messages[] = "{$label} – {$message}";
+                    } else {
+                        // Other rules: just append the message
+                        $messages[] = $message;
+                    }
+                }
+            }
+
+            $alertText = implode("<br>", $messages);
+            $this->Alert->error($alertText, [
+                'type'   => 'string',
+                'escape' => false,    // allow HTML <br>
+                'reset'  => true
+            ]);
+
         } else {//POCOR-6930 Ends
             $this->updateAttributes($source, $entity);
         }
     }
 
-    public function editAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function editAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
 
         $source = $entity->name;
         $this->field('value', ['visible' => true, 'entity' => $entity]); // POCOR-7981
         $this->field('value_selection', ['visible' => false]); //POCOR-7981 not used field
         switch ($source) {
-            case 'OpenEMIS Core':
-                $this->field('api_url', ['type' => 'string', 'required' => 'required']);
-                $this->field('username', ['type' => 'string', 'required' => 'required']);
-                $this->field('password', ['type' => 'password', 'required' => 'required', 'attr' => ['value' => ''], 'autocomplete' => 'off']);
-                $this->field('api_key', ['type' => 'password', 'required' => 'required',  'attr' => ['value' => ''], 'autocomplete' => 'off']);
+            case 'OpenEMIS Core': // POCOR-9118 start
+                $this->field('api_url', ['type' => 'string', 'required' => 'required', 'attr' => ['required' => 'required']]);
+                $this->field('username', ['type' => 'string', 'required' => 'required', 'attr' => ['required' => 'required']]);
+                $this->field('password', ['type' => 'password', 'required' => 'required', 'attr' => ['value' => '', 'required' => 'required'], 'autocomplete' => 'off']);
+                $this->field('api_key', ['type' => 'password', 'required' => 'required',  'attr' => ['value' => '', 'required' => 'required'], 'autocomplete' => 'off']);
+                $this->field('identity_type_id', [
+                    'type' => 'select',
+                    'after' => 'api_key',
+                    'entity' => $entity,
+                    'attr' => ['required' => 'required']
+                ]); // POCOR-9118 end
                 $this->field('first_name_mapping', ['type' => 'hidden']);
                 $this->field('middle_name_mapping', ['type' => 'hidden']);
                 $this->field('third_name_mapping', ['type' => 'hidden']);
@@ -319,6 +455,29 @@ class ConfigExternalDataSourceTable extends ControllerActionTable
                 $this->field('identity_type_mapping', ['type' => 'hidden']);
                 $this->field('identity_number_mapping', ['type' => 'hidden']);
                 $this->field('nationality_mapping', ['type' => 'hidden']);
+                $this->field('address_mapping', ['type' => 'hidden']);
+                $this->field('postal_mapping', ['type' => 'hidden']);
+                $this->field('user_endpoint_uri', ['type' => 'hidden']);
+
+                break;
+            // POCOR-9481
+            case 'Seychelles Civil Status': // POCOR-9481 start
+                $this->field('client_id', ['type' => 'string', 'required' => 'required', 'attr' => ['required' => 'required']]);
+                $this->field('token_uri', ['type' => 'string', 'required' => 'required', 'attr' => ['required' => 'required']]);
+                $this->field('api_url', ['type' => 'string', 'required' => 'required', 'attr' => ['required' => 'required']]);
+                $this->field('client_secret', ['type' => 'password', 'required' => 'required', 'attr' => ['value' => '', 'required' => 'required'], 'autocomplete' => 'off']);
+                $this->field('grant_type', ['type' => 'string', 'required' => 'required',  'attr' => ['required' => 'required']]);
+                $this->field('scopes', ['type' => 'string', 'required' => 'required',  'attr' => ['required' => 'required']]);
+                $this->field('first_name_mapping', ['type' => 'string', 'required' => 'required', 'attr' => ['required' => 'required']]);
+                $this->field('middle_name_mapping', ['type' => 'hidden']);
+                $this->field('third_name_mapping', ['type' => 'hidden']);
+                $this->field('last_name_mapping', ['type' => 'string', 'required' => 'required', 'attr' => ['required' => 'required']]);
+                $this->field('date_of_birth_mapping', ['type' => 'string', 'required' => 'required', 'attr' => ['required' => 'required']]);
+                $this->field('external_reference_mapping', ['type' => 'hidden']);
+                $this->field('gender_mapping', ['type' => 'string', 'required' => 'required', 'attr' => ['required' => 'required']]);
+                $this->field('identity_type_mapping', ['type' => 'hidden']);
+                $this->field('identity_number_mapping', ['type' => 'hidden']);
+                $this->field('nationality_mapping', ['type' => 'string', 'required' => 'required', 'attr' => ['required' => 'required']]);
                 $this->field('address_mapping', ['type' => 'hidden']);
                 $this->field('postal_mapping', ['type' => 'hidden']);
                 $this->field('user_endpoint_uri', ['type' => 'hidden']);
@@ -376,7 +535,7 @@ class ConfigExternalDataSourceTable extends ControllerActionTable
     }
 
     // POCOR-7981
-    public function indexBeforeAction(Event $event, ArrayObject $extra)
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         if (isset($extra['toolbarButtons']['add'])) {
             unset($extra['toolbarButtons']['add']);
@@ -384,7 +543,7 @@ class ConfigExternalDataSourceTable extends ControllerActionTable
     }
 
     //POCOR-7981:Start
-    public function indexBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function indexBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
 //        $optionTable = self::getDynamicTableInstance('Configuration.ConfigItemOptions');
         $query
@@ -397,7 +556,7 @@ class ConfigExternalDataSourceTable extends ControllerActionTable
             ]);
     }
 
-    public function onGetValue(Event $event, Entity $entity)
+    public function onGetValue(EventInterface $event, Entity $entity)
     {
         $valueField = 'value';
 //        return 'Disabled';
@@ -409,7 +568,7 @@ class ConfigExternalDataSourceTable extends ControllerActionTable
 
         return $value;
     }
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize = true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize = true)
     {
         if ($field == 'value') {
             return __('Status');
@@ -422,7 +581,7 @@ class ConfigExternalDataSourceTable extends ControllerActionTable
 
     //POCOR-7981:End
 
-    public function onGetLabel(Event $event, Entity $entity)
+    public function onGetLabel(EventInterface $event, Entity $entity)
     {
         return __($entity->label);
     }
@@ -506,7 +665,7 @@ class ConfigExternalDataSourceTable extends ControllerActionTable
      *
      * @param string $tableName . POCOR-8231
      * @return \Cake\ORM\Table
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private static function getDynamicTableInstance(string $tableName): Table
     {
@@ -572,20 +731,20 @@ class ConfigExternalDataSourceTable extends ControllerActionTable
 
         $fields = [
             'url', 'token_uri', 'record_uri', 'user_endpoint_uri', 'client_id', 'scope',
-            'username', 'password', 'api_url', 'api_key', 'first_name_mapping', 'middle_name_mapping',
+            'username', 'password', 'api_url', 'api_key', 'identity_type_id', 'first_name_mapping', 'middle_name_mapping',
             'third_name_mapping', 'last_name_mapping', 'date_of_birth_mapping', 'external_reference_mapping',
             'gender_mapping', 'identity_type_mapping', 'identity_number_mapping', 'nationality_mapping',
             'address_mapping', 'postal_mapping', 'private_key', 'public_key', 'secret_code', 'application_id',
-            'gender_id_mapping', 'openemis_no_mapping'
+            'gender_id_mapping', 'openemis_no_mapping', 'scopes', 'client_secret', 'grant_type' // POCOR-9481
         ];
 
         foreach ($fields as $field) {
             if ($entity->has($field)) {
-                $newValue = $entity->{$field};
+                $newValue = trim($entity->{$field}); // POCOR-9118
                 $currentValue = $existingRecords[$field] ?? null;
 
                 // Skip update if password or api_key is empty in entity but present in DB
-                if (in_array($field, ['password', 'api_key']) && empty($newValue) && !empty($currentValue)) {
+                if (in_array($field, ['password', 'api_key', 'client_secret']) && empty($newValue) && !empty($currentValue)) { // POCOR-9481
                     continue;
                 }
 

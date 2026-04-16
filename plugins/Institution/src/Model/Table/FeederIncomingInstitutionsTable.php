@@ -6,7 +6,7 @@ use ArrayObject;
 use Cake\ORM\Query;
 use Cake\ORM\Entity;
 use Cake\ORM\TableRegistry;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Log\Log;
 
 use App\Model\Table\ControllerActionTable;
@@ -32,7 +32,68 @@ class FeederIncomingInstitutionsTable  extends ControllerActionTable
         ]);
     }
 
-    public function onGetCode(Event $event, Entity $entity)
+    public function implementedEvents(): array
+    {
+        $events = parent::implementedEvents();
+        $events['ControllerAction.Model.view.beforeAction'] = 'viewBeforeAction';
+        return $events;
+    }
+
+    /**
+     * When view is requested with id=null but composite keys present (old/wrong URL),
+     * look up the record by composite key and redirect to the same view with correct id.
+     * Prevents "Expression `FeederIncomingInstitutions.id` is missing operator (IS, IS NOT) with `null` value".
+     */
+    public function viewBeforeAction(EventInterface $event)
+    {
+        $encodedPass = $this->paramsPass(0);
+        if (empty($encodedPass)) {
+            return null;
+        }
+        try {
+            $ids = $this->paramsDecode($encodedPass);
+        } catch (\Cake\Controller\Exception\SecurityException $e) {
+            return null;
+        }
+        if (!isset($ids['id']) || $ids['id'] !== null) {
+            return null;
+        }
+        $institutionId = $ids['institution_id'] ?? null;
+        $academicPeriodId = $ids['academic_period_id'] ?? null;
+        $educationGradeId = $ids['education_grade_id'] ?? null;
+        $feederInstitutionId = $ids['feeder_institution_id'] ?? null;
+        if ($institutionId === null || $academicPeriodId === null || $educationGradeId === null || $feederInstitutionId === null) {
+            return null;
+        }
+        $entity = $this->find()
+            ->where([
+                $this->aliasField('institution_id') => $institutionId,
+                $this->aliasField('academic_period_id') => $academicPeriodId,
+                $this->aliasField('education_grade_id') => $educationGradeId,
+                $this->aliasField('feeder_institution_id') => $feederInstitutionId,
+            ])
+            ->first();
+        if (!$entity || !$entity->get('id')) {
+            return null;
+        }
+        $correctIds = [
+            'id' => $entity->get('id'),
+            'institution_id' => $institutionId,
+            'academic_period_id' => $academicPeriodId,
+            'education_grade_id' => $educationGradeId,
+            'feeder_institution_id' => $feederInstitutionId,
+        ];
+        $query = $this->request->getQueryParams();
+        $url = array_merge(
+            ['plugin' => 'Institution', 'controller' => 'Institutions', 'action' => 'FeederIncomingInstitutions', 'view', $this->paramsEncode($correctIds)],
+            ['?' => $query]
+        );
+        $event->setResult($this->controller->redirect($url));
+        $event->stopPropagation();
+        return $event->getResult();
+    }
+
+    public function onGetCode(EventInterface $event, Entity $entity)
     {
         $value = '';
         if ($entity->has('institution') && $entity->institution->has('code')) {
@@ -41,7 +102,7 @@ class FeederIncomingInstitutionsTable  extends ControllerActionTable
         return $value;
     }
 
-    public function onGetAreaEducation(Event $event, Entity $entity)
+    public function onGetAreaEducation(EventInterface $event, Entity $entity)
     {
         if ($this->action == 'index') {
             $areaName = $entity->feeder_institution->area->name;
@@ -73,7 +134,7 @@ class FeederIncomingInstitutionsTable  extends ControllerActionTable
         return $entity->feeder_institution->area->name;
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize = true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize = true)
     {
         if ($field == 'area_education' && $this->action == 'index') {
             // Getting the system value for the area
@@ -99,7 +160,7 @@ class FeederIncomingInstitutionsTable  extends ControllerActionTable
         }
     }
 
-    public function onGetNoOfStudents(Event $event, Entity $entity)
+    public function onGetNoOfStudents(EventInterface $event, Entity $entity)
     {
         $noOfStudents = 0;
 
@@ -119,7 +180,7 @@ class FeederIncomingInstitutionsTable  extends ControllerActionTable
         return $noOfStudents;
     }
 
-    public function indexBeforeAction(Event $event, ArrayObject $extra)
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $academicPeriodOptions = $this->AcademicPeriods->getYearList(); //to show list of academic period for selection
         $extra['selectedAcademicPeriod'] = $this->getSelectedAcademicPeriod($this->request);
@@ -147,12 +208,13 @@ class FeederIncomingInstitutionsTable  extends ControllerActionTable
         $this->field('academic_period_id', ['visible' => 'false']);
     }
 
-    public function indexBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function indexBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
         $extra['auto_contain'] = false;
 
         $query
             ->select([
+                $this->aliasField('id'),
                 'institution_id',
                 'feeder_institution_id',
                 'academic_period_id',
@@ -198,7 +260,7 @@ class FeederIncomingInstitutionsTable  extends ControllerActionTable
         }
     }
 
-    public function viewAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function viewAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         $this->field('academic_period_id', [
             'type' => 'select'
@@ -216,7 +278,7 @@ class FeederIncomingInstitutionsTable  extends ControllerActionTable
         $this->field('modified', ['visible' => 'false']);
     }
 
-    public function viewBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function viewBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
         $query
             ->contain([

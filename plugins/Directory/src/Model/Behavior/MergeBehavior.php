@@ -7,7 +7,7 @@ use Cake\Datasource\Exception\RecordNotFoundException;
 use Cake\ORM\Entity;
 use Cake\ORM\Behavior;
 use Cake\ORM\Query;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\ORM\TableRegistry;
 use Cake\Http\ServerRequest;
 use Cake\Utility\Inflector;
@@ -18,13 +18,13 @@ use Cake\ORM\Locator\TableLocator;
 /**
  * Class MergeBehavior
  * @package Directory\Model\Behavior
- * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+ *
  */
 class MergeBehavior extends Behavior
 {
     /**
      * @param array $config
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public function initialize(array $config): void
     {
@@ -35,15 +35,15 @@ class MergeBehavior extends Behavior
 
     /**
      * @return array
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public function implementedEvents(): array
     {
         $events = parent::implementedEvents();
         $events['ControllerAction.Model.merge'] = 'merge';
         $events['ControllerAction.Model.beforeAction'] = 'beforeAction';
-        $events['ControllerAction.Model.merge.beforeSave'] = ['callable' => 'mergeBeforeSave', 'priority' => 100];
-        $events['ControllerAction.Model.merge.afterSave'] = ['callable' => 'mergeAfterSave', 'priority' => 100];
+//        $events['ControllerAction.Model.merge.beforeSave'] = ['callable' => 'mergeBeforeSave', 'priority' => 100]; // POCOR-8633
+//        $events['ControllerAction.Model.merge.afterSave'] = ['callable' => 'mergeAfterSave', 'priority' => 100]; // POCOR-8633
         $events['ControllerAction.Model.ajaxUserAutocomplete'] = 'ajaxUserAutocomplete';
         $events['ControllerAction.Model.merge.ajaxUserAutocomplete'] = 'ajaxUserAutocomplete';
         $events['ControllerAction.Model.onGetFieldLabel'] = ['callable' => 'onGetFieldLabel', 'priority' => 100];
@@ -55,9 +55,9 @@ class MergeBehavior extends Behavior
      * @param Event $mainEvent
      * @param ArrayObject $extra
      * @return Entity|mixed|null
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
-    public function merge(Event $mainEvent, ArrayObject $extra)
+    public function merge(EventInterface $mainEvent, ArrayObject $extra)
     {
         $model = $this->_table;
 
@@ -91,55 +91,73 @@ class MergeBehavior extends Behavior
         $request = $model->request;
 
         if ($request->is(['post', 'put'])) {
-            $entity = $first_entity;
-            $submit = ($request->getData('submit') != null) ? $request->getData('submit') : 'merge';
-            $patchOptions = new ArrayObject([]);
-            $patchOptions['associations'] = $associations;
-            $requestData = new ArrayObject($request->getData());
+        // POCOR-8633 start
+            $submit = $request->getData('submit') ?? 'merge';
 
-            $params = [$entity, $requestData, $extra];
+            if ($submit === 'merge') {
+                $baseId = (string)$first_entity->id;
+                $mergeId = (string)($request->getData($model->getAlias())['merge_id'] ?? '');
 
-            if ($submit == 'merge') {
-                $process = function ($model, $entity) {
-                    return $model->save($entity);
-                };
-
-                $event = $model->dispatchEvent('ControllerAction.Model.merge.beforeSave', [$entity, $requestData, $extra], $this);
-                if ($event->isStopped()) {
-                    $mainEvent->stopPropagation();
-                    return $event->getResult();
-                }
-                if (is_callable($event->getResult())) {
-                    $process = $event->getResult();
-                }
-                $result = $process($model, $entity);
-
-                if (!$result) {
-                    Log::write('debug', $entity->getErrors());
+                if ($mergeId === '') {
+                    $model->Alert->error(__('Please select an account to merge.'), ['type' => 'string', 'reset' => true]);
+                    return $first_entity;
                 }
 
-                $event = $model->dispatchEvent('ControllerAction.Model.merge.afterSave', $params, $this);
-                if ($event->isStopped()) {
-                    return $event->getResult();
+                $SystemProcesses = \Cake\ORM\TableRegistry::getTableLocator()->get('SystemProcesses');
+
+                $name = 'UsersMerge';
+                $pid = '';
+                $processModel = $model->getRegistryAlias(); // or $model->registryAlias() in older 3.x shims
+                $eventName = 'merge';
+                $params = json_encode(['base_id' => $baseId, 'merge_id' => $mergeId], JSON_UNESCAPED_UNICODE);
+
+                $systemProcessId = $SystemProcesses->addProcess($name, $pid, $processModel, $eventName, $params);
+                $SystemProcesses->updateProcess((int)$systemProcessId, null, $SystemProcesses::RUNNING, 0);
+
+                // Spawn command in background, capture PID
+                $args = sprintf(
+                    '-s %s -b %s -m %s',
+                    escapeshellarg((string)$systemProcessId),
+                    escapeshellarg($baseId),
+                    escapeshellarg($mergeId)
+                );
+
+                $cmd = ROOT . DS . 'bin' . DS . 'cake users_merge ' . $args;
+
+                $logFile = ROOT . DS . 'logs' . DS . 'UsersMerge.log';
+                $shellCmd = $cmd . ' >> ' . escapeshellarg($logFile) . ' 2>&1 & echo $!';
+                Log::debug($shellCmd);
+
+                try {
+                    $pid = exec($shellCmd);
+                    if ($pid) {
+                        $SystemProcesses->updatePid((int)$systemProcessId, (int)$pid);
+                    }
+                    $model->Alert->success(__('Merge queued. Job #{0}', [$systemProcessId]), ['type' => 'string', 'reset' => true]);
+                } catch (\Throwable $ex) {
+                    $SystemProcesses->updateProcess((int)$systemProcessId, \Cake\I18n\FrozenTime::now(), $SystemProcesses::ERROR);
+                    \Cake\Log\Log::error(__METHOD__ . ' UsersMerge start error: ' . $ex->getMessage());
+                    $model->Alert->error(__('Failed to start background merge. See logs.'), ['type' => 'string', 'reset' => true]);
                 }
-                if ($result) {
-                    $mainEvent->stopPropagation();
-                    return $model->controller->redirect($model->url('view'));
-                }
+                // POCOR-8633 end
+                $mainEvent->stopPropagation();
+                return $model->controller->redirect($model->url('view'));
             }
         }
         return $first_entity;
+
     }
 
+
     /**
-     * @param Event $event
+     * @param EventInterface $event
      * @param array $attr
      * @param $action
      * @param Request $request
      * @return array
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
-    public function onUpdateFieldFirstId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldFirstId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'merge') {
             $entity = $attr['entity'];
@@ -152,14 +170,14 @@ class MergeBehavior extends Behavior
     }
 
     /**
-     * @param Event $event
+     * @param EventInterface $event
      * @param array $attr
      * @param $action
      * @param Request $request
      * @return array
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
-    public function onUpdateFieldMergeId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldMergeId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         $model = $this->_table;
         if ($action == 'merge') {
@@ -169,7 +187,7 @@ class MergeBehavior extends Behavior
             $attr['attr'] = ['placeholder' => __('OpenEMIS ID, Identity Number or Name')];
             $urlAction = $model->getAlias();
             $attr['url'] = ['controller' => $model->controller->getName(), 'action' => $urlAction, 'ajaxUserAutocomplete'];
-            $Users = TableRegistry::get('User.Users');
+            $Users = TableRegistry::getTableLocator()->get('User.Users');
             $requestData = $model->request->getData();
             if (isset($requestData) && !empty($requestData[$model->getAlias()]['merge_id'])) {
                 $mergeId = $requestData[$model->getAlias()]['merge_id'];
@@ -186,7 +204,7 @@ class MergeBehavior extends Behavior
     }
 
     /**
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public function ajaxUserAutocomplete()
     {
@@ -196,8 +214,8 @@ class MergeBehavior extends Behavior
         if ($this->_table->request->is(['ajax'])) {
             $term = $this->_table->request->getQuery('term');
 
-            $Users = TableRegistry::get('User.Users');
-            $UserIdentitiesTable = TableRegistry::get('User.Identities');
+            $Users = TableRegistry::getTableLocator()->get('User.Users');
+            $UserIdentitiesTable = TableRegistry::getTableLocator()->get('User.Identities');
 
             $query = $Users
                 ->find()
@@ -240,15 +258,15 @@ class MergeBehavior extends Behavior
     }
 
     /**
-     * @param Event $event
+     * @param EventInterface $event
      * @param $module
      * @param $field
      * @param $language
      * @param bool $autoHumanize
      * @return string|null
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize = true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize = true)
     {
 
         switch ($field) {
@@ -265,7 +283,7 @@ class MergeBehavior extends Behavior
      * @param ArrayObject $extra
      * @param \Cake\ORM\Table $model
      * @return ArrayObject
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function addBackButton(ArrayObject $extra, \Cake\ORM\Table $model)
     {
@@ -287,11 +305,11 @@ class MergeBehavior extends Behavior
     }
 
     /**
-     * @param Event $event
+     * @param EventInterface $event
      * @param ArrayObject $extra
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
-    public function beforeAction(Event $event, ArrayObject $extra)
+    public function beforeAction(EventInterface $event, ArrayObject $extra)
     {
         $toolbarButtonsArray = $extra['toolbarButtons']->getArrayCopy();
         if (isset($toolbarButtonsArray['edit'])) {
@@ -304,109 +322,109 @@ class MergeBehavior extends Behavior
         $extra['toolbarButtons']->exchangeArray($toolbarButtonsArray);
     }
 
-    /**
-     * @param Event $event
-     * @param Entity $entity
-     * @param ArrayObject $options
-     * @param ArrayObject $extra
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
-     */
-    public function mergeBeforeSave(Event $event, Entity $entity, ArrayObject $options, ArrayObject $extra)
-    {
-        $model = $this->_table;
-        try {
-            $merge_fields = $extra['merge_fields'];
-            foreach ($merge_fields as $merge_field) {
-                if ($merge_field['to_change']) {
-                    $field = $merge_field['field'];
-                    $entity->{$field} = $merge_field['result_value'];
-                }
-            }
-        } catch (\Exception $exception) {
-            $model->log($exception->getMessage(), 'debug');
-        }
-    }
+//    /**
+//     * @param EventInterface $event
+//     * @param Entity $entity
+//     * @param ArrayObject $options
+//     * @param ArrayObject $extra
+//     *
+//     */
+//    public function _mergeBeforeSave(EventInterface $event, Entity $entity, ArrayObject $options, ArrayObject $extra) // POCOR-8633
+//    {
+//        $model = $this->_table;
+//        try {
+//            $merge_fields = $extra['merge_fields'];
+//            foreach ($merge_fields as $merge_field) {
+//                if ($merge_field['to_change']) {
+//                    $field = $merge_field['field'];
+//                    $entity->{$field} = $merge_field['result_value'];
+//                }
+//            }
+//        } catch (\Exception $exception) {
+//            $model->log($exception->getMessage(), 'debug');
+//        }
+//    }
 
-    /**
-     * @param Event $event
-     * @param Entity $entity
-     * @param ArrayObject $options
-     * @param ArrayObject $extra
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
-     */
-    public function mergeAfterSave(Event $event, Entity $entity, ArrayObject $options, ArrayObject $extra)
-    {
-        // POCOR-9015 start
-        $model = $this->_table;
-        $associations = $extra['associations'];
-        $base_id = $options[$model->getAlias()]['first_id'];
-        $merge_id = $options[$model->getAlias()]['merge_id'];
-        $connection = ConnectionManager::get('default'); // Replace 'default' with your connection name
-
-        $connection->disableForeignKeys();
-        $connection->execute("SET FOREIGN_KEY_CHECKS = 0");
-
-        $success = true;
-        $connection->transactional(function ($connection) use ($associations, $base_id, $merge_id, $model) {
-            foreach ($associations as $association) {
-                $table_name = $association['table_name'];
-                $column_name = $association['column_name'];
-
-                try {
-                    $connection->execute("ALTER TABLE $table_name DISABLE KEYS");
-                } catch (\Exception $exception) {
-                    $model->log($exception->getMessage(), 'debug');
-                }
-
-                $updateSql = "UPDATE $table_name SET $column_name = $base_id WHERE $column_name = $merge_id";
-                try {
-                    $connection->execute($updateSql);
-                } catch (\Exception $exception) {
-                    $model->log($exception->getMessage(), 'debug');
-                }
-
-                // Delete old records after updating
-                $deleteSql = "DELETE FROM $table_name WHERE $column_name = $merge_id";
-                try {
-                    $connection->execute($deleteSql);
-                } catch (\Exception $exception) {
-                    $model->log($exception->getMessage(), 'debug');
-                }
-
-                try {
-                    $connection->execute("ALTER TABLE $table_name ENABLE KEYS");
-                } catch (\Exception $exception) {
-                    $model->log($exception->getMessage(), 'debug');
-                }
-            }
-
-            if ($base_id && $merge_id) {
-                $updateStatusSql = "UPDATE security_users SET `status` = 0 WHERE `id` = $merge_id";
-                try {
-                    $connection->execute($updateStatusSql);
-                } catch (\Exception $exception) {
-                    $model->log($exception->getMessage(), 'debug');
-                }
-            }
-        });
-
-        $connection->execute("SET FOREIGN_KEY_CHECKS = 1");
-        $connection->enableForeignKeys();
-
-        if ($success) {
-            $model->Alert->success(__('User Accounts Are Merged Successfully'), ['type' => 'string', 'reset' => true]);
-        } else {
-            $model->Alert->error(__('User Accounts Were Not Merged'), ['type' => 'string', 'reset' => true]);
-        }
-        // POCOR-9015 end
-    }
+//    /**
+//     * @param EventInterface $event
+//     * @param Entity $entity
+//     * @param ArrayObject $options
+//     * @param ArrayObject $extra
+//     *
+//     */
+//    public function _mergeAfterSave(EventInterface $event, Entity $entity, ArrayObject $options, ArrayObject $extra) // POCOR-8633
+//    {
+//        // POCOR-9015 start
+//        $model = $this->_table;
+//        $associations = $extra['associations'];
+//        $base_id = $options[$model->getAlias()]['first_id'];
+//        $merge_id = $options[$model->getAlias()]['merge_id'];
+//        $connection = ConnectionManager::get('default'); // Replace 'default' with your connection name
+//
+//        $connection->disableForeignKeys();
+//        $connection->execute("SET FOREIGN_KEY_CHECKS = 0");
+//
+//        $success = true;
+//        $connection->transactional(function ($connection) use ($associations, $base_id, $merge_id, $model) {
+//            foreach ($associations as $association) {
+//                $table_name = $association['table_name'];
+//                $column_name = $association['column_name'];
+//
+//                try {
+//                    $connection->execute("ALTER TABLE $table_name DISABLE KEYS");
+//                } catch (\Exception $exception) {
+//                    $model->log($exception->getMessage(), 'debug');
+//                }
+//
+//                $updateSql = "UPDATE $table_name SET $column_name = $base_id WHERE $column_name = $merge_id";
+//                try {
+//                    $connection->execute($updateSql);
+//                } catch (\Exception $exception) {
+//                    $model->log($exception->getMessage(), 'debug');
+//                }
+//
+//                // Delete old records after updating
+//                $deleteSql = "DELETE FROM $table_name WHERE $column_name = $merge_id";
+//                try {
+//                    $connection->execute($deleteSql);
+//                } catch (\Exception $exception) {
+//                    $model->log($exception->getMessage(), 'debug');
+//                }
+//
+//                try {
+//                    $connection->execute("ALTER TABLE $table_name ENABLE KEYS");
+//                } catch (\Exception $exception) {
+//                    $model->log($exception->getMessage(), 'debug');
+//                }
+//            }
+//
+//            if ($base_id && $merge_id) {
+//                $updateStatusSql = "UPDATE security_users SET `status` = 0 WHERE `id` = $merge_id";
+//                try {
+//                    $connection->execute($updateStatusSql);
+//                } catch (\Exception $exception) {
+//                    $model->log($exception->getMessage(), 'debug');
+//                }
+//            }
+//        });
+//
+//        $connection->execute("SET FOREIGN_KEY_CHECKS = 1");
+//        $connection->enableForeignKeys();
+//
+//        if ($success) {
+//            $model->Alert->success(__('User Accounts Are Merged Successfully'), ['type' => 'string', 'reset' => true]);
+//        } else {
+//            $model->Alert->error(__('User Accounts Were Not Merged'), ['type' => 'string', 'reset' => true]);
+//        }
+//        // POCOR-9015 end
+//    }
 
 
     /**
      * @param $model
      * @param $user_field
      * @return Entity|null
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function getUserEntity($model, $user_field)
     {
@@ -432,7 +450,7 @@ class MergeBehavior extends Behavior
     /**
      * @param $merge_id
      * @return array
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function getRelatedRecords($base_id, $merge_id)
     {
@@ -490,7 +508,7 @@ class MergeBehavior extends Behavior
      * @param Entity $first_entity
      * @param \Cake\ORM\Table $model
      * @return array
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function getAssociations(ArrayObject $extra, Entity $merge_entity, Entity $first_entity, \Cake\ORM\Table $model)
     {
@@ -526,7 +544,7 @@ class MergeBehavior extends Behavior
      * @param Entity $merge_entity The new entity.
      * @param array $exclude_fields An array of field names to exclude from comparison.
      * @return array An array of field comparisons with 'field', 'old_value', 'new_value', and 'changed' keys.
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function compareEntities(Entity $base_entity, Entity $merge_entity, $exclude_fields = [])
     {
@@ -563,9 +581,23 @@ class MergeBehavior extends Behavior
             if (in_array($field, $exclude_fields)) {
                 continue; // Skip excluded fields
             }
+            //POCOR-9410 -- START: Trim string values before comparison
+            $base_raw = $base_entity->get($field);
+            $merge_raw = $merge_value;
 
-            $base_value = trim($base_entity->get($field)) ? trim($base_entity->get($field)) : null;
-            $merge_value = trim($merge_value) ? trim($merge_value) : null;
+            // Convert resources (photo blob) to strings to avoid trim() errors
+            if (is_resource($base_raw)) {
+                $base_raw = stream_get_contents($base_raw);
+            }
+            if (is_resource($merge_raw)) {
+                $merge_raw = stream_get_contents($merge_raw);
+            }
+
+            // If value is not a string, do NOT trim — just use it as-is
+            $base_value = is_string($base_raw) ? trim($base_raw) : $base_raw;
+            $merge_value = is_string($merge_raw) ? trim($merge_raw) : $merge_raw;
+            //POCOR-9410 -- END
+
             $result_value = $base_value;
             $to_change = false;
             if (empty($result_value)) {
@@ -608,7 +640,7 @@ class MergeBehavior extends Behavior
      * @param $tableName
      * @param $relatedField
      * @return string|null
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public static function getRelatedName($tableName, $relatedField)
     {
@@ -627,11 +659,11 @@ class MergeBehavior extends Behavior
     }
 
     /**
-     * @param Event $event
+     * @param EventInterface $event
      * @param ArrayObject $buttons
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
-    public function onGetFormButtons(Event $event, ArrayObject $buttons)
+    public function onGetFormButtons(EventInterface $event, ArrayObject $buttons)
     {
         $model = $this->_table;
         switch ($model->action) {
@@ -649,7 +681,7 @@ class MergeBehavior extends Behavior
      * @param Entity $merge_entity
      * @param \Cake\ORM\Table $model
      * @return array
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function getMergeFields(ArrayObject $extra, Entity $first_entity, Entity $merge_entity, \Cake\ORM\Table $model)
     {

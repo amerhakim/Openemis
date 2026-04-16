@@ -4,7 +4,8 @@ namespace ReportCard\Model\Table;
 
 use App\Model\Table\ControllerActionTable;
 use ArrayObject;
-use Cake\Event\Event;
+use Cake\Log\Log;
+use Cake\Event\EventInterface;
 use Cake\ORM\Entity;
 use Cake\ORM\Query;
 use Cake\ORM\TableRegistry;
@@ -41,7 +42,7 @@ class ReportCardProcessesTable extends ControllerActionTable
         $this->toggle('search', false);
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize = true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize = true)
     {
         if ($field == 'class_name') {
             return __('Class');
@@ -64,7 +65,7 @@ class ReportCardProcessesTable extends ControllerActionTable
         }
     }
 
-    public function onGetStudentID(Event $event, Entity $entity)
+    public function onGetStudentID(EventInterface $event, Entity $entity)
     {
         if (isset($entity->student->openemis_no) && !empty($entity->student->openemis_no)) {
             return $entity->student->openemis_no;
@@ -72,8 +73,10 @@ class ReportCardProcessesTable extends ControllerActionTable
         return ' - ';
     }
 
-    public function indexBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function indexBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
+////        Log::debug('@ReportCardProcessesTable::indexBeforeQuery START'); //[TEMP-LOG]
+////        Log::debug('@ReportCardProcessesTable::indexBeforeQuery WHERE conditions: ' . json_encode($query->clause('where'))); //[TEMP-LOG]
 
         //POCOR_7319 starts
         $where = [];
@@ -109,7 +112,7 @@ class ReportCardProcessesTable extends ControllerActionTable
         // End
 
         //Area Filter
-        $Areas = TableRegistry::get('Area.Areas');
+        $Areas = TableRegistry::getTableLocator()->get('Area.Areas');
         $areaOptions = [];
         $areaOptions = $Areas->find('list')
             ->toArray();
@@ -123,7 +126,7 @@ class ReportCardProcessesTable extends ControllerActionTable
         //End
 
         //Institution Filter
-        $Institutions = TableRegistry::get('Institution.Institutions');
+        $Institutions = TableRegistry::getTableLocator()->get('Institution.Institutions');
         $institutionOptions = [];
         if ($selectedArea == -1) {
             $institutionOptions = $Institutions->find('list')
@@ -166,8 +169,8 @@ class ReportCardProcessesTable extends ControllerActionTable
 
         //End
         //Education grade Filter
-         $InstitutionGrades = TableRegistry::get('Institution.InstitutionGrades');
-         $EducationGrades=TableRegistry::get('Education.EducationGrades');
+         $InstitutionGrades = TableRegistry::getTableLocator()->get('Institution.InstitutionGrades');
+         $EducationGrades=TableRegistry::getTableLocator()->get('Education.EducationGrades');
          $EducationGradeOptions = [];
          $educationGradeList = [];
          if($selectedInstitution == -1){
@@ -215,42 +218,64 @@ class ReportCardProcessesTable extends ControllerActionTable
 
         //End
         $query->where($where);
+////        Log::debug('@ReportCardProcessesTable::indexBeforeQuery final WHERE: ' . json_encode($where)); //[TEMP-LOG]
         //POCOR-7319 ends
 
         // POCOR-7067 Starts
-        $ConfigItems = TableRegistry::get('Configuration.ConfigItems');
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $timeZone = $ConfigItems->value("time_zone");
         date_default_timezone_set($timeZone);//POCOR-7067 Ends
 
-        $ReportCardProcessesTable = TableRegistry::get('ReportCard.ReportCardProcesses');
+        $ReportCardProcessesTable = TableRegistry::getTableLocator()->get('ReportCard.ReportCardProcesses');
         $entitydata = $ReportCardProcessesTable->find('all', ['conditions' => [
             'status' => '2' //POCOR-7989 start
         ]])->where([$ReportCardProcessesTable->aliasField('modified IS NOT NULL')])->toArray();
 
+        //POCOR-9228[START]
+        // foreach ($entitydata as $keyy => $entity) {
+        //     //POCOR-7067 Starts
+        //     $now = new DateTime();
+        //     $currentDateTime = $now->format('Y-m-d H:i:s');
+        //     $c_timestap = strtotime($currentDateTime);
+        //     $modifiedDate = $entity->modified->format('Y-m-d H:i:s');
+        //     //POCOR-6841 starts
+        //     if ($entity->status == 2) {
+        //         $currentTimeZone = new DateTime();
+        //         $modifiedDate = ($modifiedDate === null) ? $currentTimeZone : $modifiedDate;
+        //         $m_timestap = strtotime($modifiedDate);
+        //         $interval = abs($c_timestap - $m_timestap);
+        //         $diff_mins = round($interval / 60);
+        //         if ($diff_mins > 5 && $diff_mins < 30) {
+        //             $entity->status = 1;
+        //             $ReportCardProcessesTable->save($entity);
+        //         } elseif ($diff_mins > 30) {
+        //             $entity->status = self::ERROR;
+        //             $entity->modified = $currentTimeZone;//POCOR-6841
+        //             $ReportCardProcessesTable->save($entity);
+        //         }
+        //         //POCOR-7067 Ends
+        //     }//POCOR-6841 ends
+        // }
+
         foreach ($entitydata as $keyy => $entity) {
-            //POCOR-7067 Starts
             $now = new DateTime();
             $currentDateTime = $now->format('Y-m-d H:i:s');
             $c_timestap = strtotime($currentDateTime);
-            $modifiedDate = $entity->modified->format('Y-m-d H:i:s');
-            //POCOR-6841 starts
+            $modifiedDate = $entity->modified->timezone($timeZone)->format('Y-m-d H:i:s');
             if ($entity->status == 2) {
                 $currentTimeZone = new DateTime();
                 $modifiedDate = ($modifiedDate === null) ? $currentTimeZone : $modifiedDate;
                 $m_timestap = strtotime($modifiedDate);
                 $interval = abs($c_timestap - $m_timestap);
                 $diff_mins = round($interval / 60);
-                if ($diff_mins > 5 && $diff_mins < 30) {
-                    $entity->status = 1;
-                    $ReportCardProcessesTable->save($entity);
-                } elseif ($diff_mins > 30) {
+                if ($diff_mins > 30) {
                     $entity->status = self::ERROR;
-                    $entity->modified = $currentTimeZone;//POCOR-6841
+                    $entity->modified = $currentTimeZone;
                     $ReportCardProcessesTable->save($entity);
                 }
-                //POCOR-7067 Ends
-            }//POCOR-6841 ends
+            }
         }
+        //POCOR-9228[END]
         $extra['elements']['controls'] = ['name' => 'ReportCard.controls', 'data' => [], 'options' => [], 'order' => 1];
         //  //END:POCOR-6785
         $sortList = ['status', 'Users.openemis_no', 'InstitutionClasses.name', 'Institutions.name', 'EducationGrades.name'];//POCOR-7319
@@ -281,7 +306,7 @@ class ReportCardProcessesTable extends ControllerActionTable
     }
 
 
-    public function onGetStatus(Event $event, Entity $entity)
+    public function onGetStatus(EventInterface $event, Entity $entity)
     {
 
         $status = [
@@ -297,7 +322,7 @@ class ReportCardProcessesTable extends ControllerActionTable
     }
 
 
-    public function indexBeforeAction(Event $event, ArrayObject $extra)
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->fields['institution_id']['visible'] = true;
         $this->fields['institution_class_id']['visible'] = true;
@@ -319,7 +344,7 @@ class ReportCardProcessesTable extends ControllerActionTable
 
     }
 
-    public function beforeAction(Event $event, ArrayObject $extra)
+    public function beforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('openemis_no', ['sort' => ['field' => 'Users.openemis_no']]);
         $this->field('class_name', ['sort' => ['field' => 'InstitutionClasses.name']]);
@@ -336,7 +361,7 @@ class ReportCardProcessesTable extends ControllerActionTable
         $this->controller->set('selectedAction', 'Processes');
     }
 
-    public function onGetOpenemisNo(Event $event, Entity $entity)
+    public function onGetOpenemisNo(EventInterface $event, Entity $entity)
     {
         if ($entity->has('user')) {
             return $entity->user->openemis_no;
@@ -344,7 +369,7 @@ class ReportCardProcessesTable extends ControllerActionTable
         return ' - ';
     }
 
-    public function onGetClassName(Event $event, Entity $entity)
+    public function onGetClassName(EventInterface $event, Entity $entity)
     {
         if ($entity->has('institution_class')) {
             return $entity->institution_class->name;
@@ -371,7 +396,7 @@ class ReportCardProcessesTable extends ControllerActionTable
 
     public function getChildren($id, $idArray)
     {
-        $Areas = TableRegistry::get('Area.Areas');
+        $Areas = TableRegistry::getTableLocator()->get('Area.Areas');
         $result = $Areas->find()
             ->where([
                 $Areas->aliasField('parent_id') => $id
@@ -384,13 +409,15 @@ class ReportCardProcessesTable extends ControllerActionTable
         return $idArray;
     }
 
-    public function afterSave(Event $event, Entity $entity, ArrayObject $extra)
+    public function afterSave(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
+////        Log::debug('@ReportCardProcessesTable::afterSave status=' . $entity->status . ' report_card_id=' . $entity->report_card_id . ' student_id=' . $entity->student_id . ' institution_id=' . $entity->institution_id); //[TEMP-LOG]
         if ($entity->status == 3)//Status is complete
         {
-            $StudentsReportCards = TableRegistry::get('Institution.InstitutionStudentsReportCards');
+////            Log::debug('@ReportCardProcessesTable::afterSave status is COMPLETED (3), cascading to InstitutionStudentsReportCards'); //[TEMP-LOG]
+            $StudentsReportCards = TableRegistry::getTableLocator()->get('Institution.InstitutionStudentsReportCards');
             # Update the status of student process
-            $StudentsReportCards->query()->update()
+            $updateQuery = $StudentsReportCards->query()->update()
                 ->set([
                     'status' => self::NEW_PROCESS,  // POCOR-7443
                     // 'started_on' => null,    // POCOR-7443
@@ -403,7 +430,19 @@ class ReportCardProcessesTable extends ControllerActionTable
                     'academic_period_id' => $entity->academic_period_id,
                     'education_grade_id' => $entity->education_grade_id,
                     'institution_class_id' => $entity->institution_class_id
-                ])->execute();
+                ]);
+            //// Log::debug('@ReportCardProcessesTable::afterSave cascading update to InstitutionStudentsReportCards with conditions: ' . json_encode([
+            ////     'report_card_id' => $entity->report_card_id,
+            ////     'student_id' => $entity->student_id,
+            ////     'institution_id' => $entity->institution_id,
+            ////     'academic_period_id' => $entity->academic_period_id,
+            ////     'education_grade_id' => $entity->education_grade_id,
+            ////     'institution_class_id' => $entity->institution_class_id
+            //// ])); //[TEMP-LOG]
+            $result = $updateQuery->execute();
+////            Log::debug('@ReportCardProcessesTable::afterSave cascade affected rows=' . $result->rowCount()); //[TEMP-LOG]
+        } else {
+////            Log::debug('@ReportCardProcessesTable::afterSave status=' . $entity->status . ' - no cascade action'); //[TEMP-LOG]
         }
     }
 

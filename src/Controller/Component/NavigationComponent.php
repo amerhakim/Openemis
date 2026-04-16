@@ -133,7 +133,17 @@ class NavigationComponent extends Component
         $this->request = $request;
         $session = $request->getSession();
         $authUserId = $session->read('Auth.User.id');
-        if (isset($authUserId)) {
+        //POCOR-9429 start
+        $userRoleIdArray = $this->getUserRoleIdArray($authUserId);
+
+        if(!$this->AccessControl->isAdmin() && (empty($userRoleIdArray)||$userRoleIdArray[0]==0)) { //POCOR-9429
+           $navigations = [];
+           $navigations = $this->appendNavigation('Profiles.Profiles', $navigations, $this->getProfileNavigationForUsersWithoutSecurityRoles());
+           $navigations = $this->appendNavigation('Profiles.Personal', $navigations, $this->getProfileNavigationForUsersWithoutSecurityRoles());
+           return $navigations;
+        }
+        elseif (isset($authUserId)) {
+        //POCOR-9429 start
             // POCOR-8989 end
             //$navigations = $this->getNavigation();
             $navigations = $this->getMainNavigation();
@@ -186,7 +196,10 @@ class NavigationComponent extends Component
                 'StaffBehaviourAttachments',
                 'Guardians',
                 'GuardianComments',
-                'InstitutionStandards'
+                'InstitutionStandards',
+                'InfrastructureElectricitiesHistory',
+                'InfrastructureInternetHistory',
+                'InfrastructureTelephonesHistory',
             ];
 
             $profileControllers = [
@@ -722,7 +735,7 @@ class NavigationComponent extends Component
                     'Institutions.Staff',
                     'Institutions.StaffTransferIn',
                     'Institutions.StaffTransferOut',
-                    'StaffHistories.index'
+                    'Institutions.StaffHistories.index' // POCOR-3128
                 ]
             ],
 
@@ -906,6 +919,11 @@ class NavigationComponent extends Component
                     'Institutions.ImportInstitutionPositions'
                 ],
             ],
+            'Institutions.Departments.index' => [ //POCOR-8030
+                'title' => 'Departments',
+                'parent' => 'Institutions.Appointment',
+                'selected' => ['Institutions.Departments'],
+            ],
             'Institutions.StaffDuties.index' => [
                 'title' => 'Duties',
                 'parent' => 'Institutions.Appointment',
@@ -978,6 +996,19 @@ class NavigationComponent extends Component
                     'Institutions.InstitutionRooms'
                 ]
             ],
+            //POCOR-5208 Start
+            'Institutions.InfrastructureAttachments.index' => [
+                'title' => 'Attachments',
+                'parent' => 'Infrastructures',
+                'selected' => [
+                    'Institutions.InfrastructureAttachments.index',
+                    'Institutions.InfrastructureAttachments.view',
+                    'Institutions.InfrastructureAttachments.add',
+                    'Institutions.InfrastructureAttachments.edit',
+                    'Institutions.InfrastructureAttachments.delete'
+                ]
+            ],
+            //POCOR-5208 End
 
             // POCOR-6150 start
             'Institutions.InfrastructureNeeds.index' => [
@@ -1081,7 +1112,8 @@ class NavigationComponent extends Component
                     'Institutions.InfrastructureUtilityElectricities.view',
                     'Institutions.InfrastructureUtilityElectricities.add',
                     'Institutions.InfrastructureUtilityElectricities.edit',
-                    'Institutions.InfrastructureUtilityElectricities.delete'
+                    'Institutions.InfrastructureUtilityElectricities.delete',
+                    'Institutions.InfrastructureElectricitiesHistory.index'
                 ]
             ],
 
@@ -1093,7 +1125,8 @@ class NavigationComponent extends Component
                     'Institutions.InfrastructureUtilityInternets.view',
                     'Institutions.InfrastructureUtilityInternets.add',
                     'Institutions.InfrastructureUtilityInternets.edit',
-                    'Institutions.InfrastructureUtilityInternets.delete'
+                    'Institutions.InfrastructureUtilityInternets.delete',
+                    'Institutions.InfrastructureInternetHistory.index'
                 ]
             ],
 
@@ -1104,7 +1137,8 @@ class NavigationComponent extends Component
                     'Institutions.InfrastructureUtilityTelephones.view',
                     'Institutions.InfrastructureUtilityTelephones.add',
                     'Institutions.InfrastructureUtilityTelephones.edit',
-                    'Institutions.InfrastructureUtilityTelephones.delete'
+                    'Institutions.InfrastructureUtilityTelephones.delete',
+                    'Institutions.InfrastructureTelephonesHistory.index'
                 ]
             ],
             // POCOR-6152
@@ -1142,7 +1176,7 @@ class NavigationComponent extends Component
             ],
 
             'Institutions.Survey' => [
-                'title' => $label,//POCOR-9033
+                'title' => $label, //POCOR-9033
                 'parent' => 'Institutions.Institutions.index',
                 'link' => false
             ],
@@ -1167,8 +1201,10 @@ class NavigationComponent extends Component
             'Institutions.VisitRequests.index' => [
                 'title' => 'Visits',
                 'parent' => 'Institutions.Institutions.index',
-                'selected' => ['Institutions.VisitRequests',
-                    'Institutions.Visits']
+                'selected' => [
+                    'Institutions.VisitRequests',
+                    'Institutions.Visits'
+                ]
             ],
             // POCOR-9059[END]
             'Institutions.Transport' => [
@@ -1442,7 +1478,7 @@ class NavigationComponent extends Component
                     'Students.SpecialNeedsDiagnostics'
                 ]
             ],
-            
+
             // POCOR-9059[START]
             // 'Student.Students.StudentVisitRequests.index' => [
             //     'title' => 'Visits',
@@ -1526,7 +1562,7 @@ class NavigationComponent extends Component
     /**
      * common function to get institution id
      * @return string|null
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private
     function getInstitutionID($debug = "")
@@ -1758,7 +1794,7 @@ class NavigationComponent extends Component
     {
         $session = $this->getController()->getRequest()->getSession();
         $institutionId = $this->getInstitutionID(); // POCOR-9081
-//        $institutionId = $session->read('Institution.Institutions.id');
+        //        $institutionId = $session->read('Institution.Institutions.id');
 
         if (!empty($institutionId)) {
             //$Institutions = TableRegistry::getTableLocator()->get('Institution.Institutions');
@@ -1972,6 +2008,7 @@ class NavigationComponent extends Component
                     'Directories.StaffClasses',
                     'Directories.StaffSubjects',
                     'Directories.StaffLeave',
+                    'Directories.StaffEntitlement', // POCOR-9287
                     'Directories.ArchivedStaffLeave',
                     'Directories.HistoricalStaffLeave',
                     'Directories.StaffAttendances',
@@ -2302,7 +2339,64 @@ class NavigationComponent extends Component
         }
         return $navigation;
     }
+     //POCOR-9429 start
+    public function getProfileNavigationForUsersWithoutSecurityRoles()
+    {
 
+
+        $session = $this->getController()->getRequest()->getSession();
+        $userID = $session->read('Auth.User.id');
+        $params = [
+            'id' => $userID,
+            'user_id' => $userID
+        ];
+        $profileUserId = $this->controller->paramsEncode($params);
+
+        $PersonalNavigation = [
+            'Profiles.Personal' => [
+                'title' => 'Personal',
+                'icon' => '<span><i class="fa kd-role"></i></span>',
+                'params' => [
+                    'plugin' => 'Profile',
+                    'action' => 'Personal',
+                    0 => 'view',
+                    $profileUserId
+                ]
+            ]
+        ];
+        $navigation = [
+            'Profiles.PersonalDashboard.view' => [
+                'title' => 'Dashboard',
+                'parent' => 'Profiles.Personal',
+                'params' => [
+                    'plugin' =>
+                    'Profile',
+                    'action' => 'PersonalDashboard',
+                    'selected' => ['Profiles.PersonalDashboard.view']
+                ],
+            ],
+            'Profiles.Profiles.view' => [
+                'title' => 'General',
+                'parent' => 'Profiles.Personal',
+                'params' => [
+                    'plugin' => 'Profile',
+                    'action' => 'Personal'
+                ],
+                'selected' => [
+                    'Profiles.Personal.view',
+                    'Profiles.Personal.pull',
+                ]
+            ],
+        ];
+        foreach ($navigation as &$n) {
+            if (isset($n['params'])) {
+                $n['params'][] = $profileUserId;
+            }
+        }
+        $navigation = array_merge($PersonalNavigation, $navigation);
+        return $navigation;
+    }
+    //POCOR-9429 end
     public function getProfileStaffNavigation()
     {
         $navigation = [
@@ -2534,6 +2628,7 @@ class NavigationComponent extends Component
         return $navigation;
     }
 
+    //POCOR-9563[START]: Rearrange reports according to the modules that is in Institutions.
     public function getReportNavigation()
     {
         $navigation = [
@@ -2542,18 +2637,22 @@ class NavigationComponent extends Component
             //     'parent' => 'Reports',
             //     'params' => ['plugin' => 'Report'],
             // ],
-
-            'Reports.Directory' => [
-                'title' => 'Directory',
-                'parent' => 'Reports',
-                'params' => ['plugin' => 'Report'],
-            ],
-
             'Reports.Institutions' => [
                 'title' => 'Institutions',
                 'parent' => 'Reports',
                 'params' => ['plugin' => 'Report'],
                 'selected' => ['Reports.ViewReport']
+            ],
+            'Map.index' => [
+                'title' => 'Map',
+                'parent' => 'Reports',
+                'params' => ['plugin' => 'Map'],
+            ],
+            /*POCOR-6513 ends*/
+            'Reports.Textbooks' => [
+                'title' => 'Textbooks',
+                'parent' => 'Reports',
+                'params' => ['plugin' => 'Report'],
             ],
             'Reports.Students' => [
                 'title' => 'Students',
@@ -2565,8 +2664,13 @@ class NavigationComponent extends Component
                 'parent' => 'Reports',
                 'params' => ['plugin' => 'Report'],
             ],
-            'Reports.Textbooks' => [
-                'title' => 'Textbooks',
+            'Reports.Trainings' => [
+                'title' => 'Trainings',
+                'parent' => 'Reports',
+                'params' => ['plugin' => 'Report'],
+            ],
+            'Reports.InstitutionInfrastructures' => [
+                'title' => 'Infrastructure',
                 'parent' => 'Reports',
                 'params' => ['plugin' => 'Report'],
             ],
@@ -2576,14 +2680,8 @@ class NavigationComponent extends Component
                 'parent' => 'Reports',
                 'params' => ['plugin' => 'Report'],
             ],
-            /*POCOR-6513 ends*/
             'Reports.Examinations' => [
                 'title' => 'Examinations',
-                'parent' => 'Reports',
-                'params' => ['plugin' => 'Report'],
-            ],
-            'Reports.Trainings' => [
-                'title' => 'Trainings',
                 'parent' => 'Reports',
                 'params' => ['plugin' => 'Report'],
             ],
@@ -2591,7 +2689,12 @@ class NavigationComponent extends Component
                 'title' => 'Scholarships',
                 'parent' => 'Reports',
                 'params' => ['plugin' => 'Report'],
-            ],
+            ],//POCOR-9267 Starts
+            'Reports.Meals' => [
+                'title' => 'Meals',
+                'parent' => 'Reports',
+                'params' => ['plugin' => 'Report'],
+            ], //POCOR-9267 Ends
             'Reports.Surveys' => [
                 'title' => 'Surveys',
                 'parent' => 'Reports',
@@ -2622,19 +2725,21 @@ class NavigationComponent extends Component
                 'parent' => 'Reports',
                 'params' => ['plugin' => 'Report'],
             ],
-            'Map.index' => [
-                'title' => 'Map',
-                'parent' => 'Reports',
-                'params' => ['plugin' => 'Map'],
-            ],
             'Reports.CustomReports' => [
                 'title' => 'Custom',
+                'parent' => 'Reports',
+                'params' => ['plugin' => 'Report'],
+            ],
+            'Reports.Directory' => [
+                'title' => 'Directory',
                 'parent' => 'Reports',
                 'params' => ['plugin' => 'Report'],
             ]
         ];
         return $navigation;
     }
+
+    //POCOR-9563[END]
 
     public function getAdministrationNavigation()
     {
@@ -2826,22 +2931,30 @@ class NavigationComponent extends Component
                 'Configurations.index' => [
                     'title' => 'System Configurations',
                     'parent' => 'SystemSetup',
+                    'params' => ['plugin' => 'Configuration'],
                     'selected' => [
                         'Configurations.Themes',
-                        'Configurations.Webhooks',
+                        //POCOR-9257: Configurations.Webhooks removed — webhooks now live at Webhooks.Webhooks
                         'Configurations.add',
                         'Configurations.view',
                         'Configurations.edit',
                         'Configurations.Authentication',
                         'Configurations.AuthSystemAuthentications',
                         'Configurations.CustomValidation',
+                        'Configurations.StaffReleases',//POCOR-9455
+                        'Configurations.StaffTransfers',//POCOR-9455
                         'Configurations.AdministrativeBoundaries',
+                        'Configurations.ExternalAlertServiceSMS',
+                        'Configurations.ExternalDataServiceWebhook',
+                        'Configurations.ExternalDataSourceExams',
+                        'Configurations.ExternalDataSourceIdentity',
+                        'Configurations.ExternalDataSourceLMS',
                         'Configurations.Theme' => [
                             'title' => 'Themes',
                             'parent' => 'Themes',
-                            'selected' => ['Notices.Notices']
+                            // 'selected' => ['Notices.Notices']
                         ]
-                    ]
+                    ],
                 ],
                 // Start POCOR-5188
                 'Manuals.Institutions' => [
@@ -2858,18 +2971,45 @@ class NavigationComponent extends Component
                     ]
                 ],
                 // End POCOR-5188
-
+                /*
                 'Notices.index' => [
                     'title' => 'Notices',
                     'parent' => 'SystemSetup',
                     'selected' => ['Notices.Notices']
-                ],
+                ],*/
                 'Risks.Risks' => [
                     'title' => 'Risks',
                     'parent' => 'SystemSetup',
                     'params' => ['plugin' => 'Risk'],
                     'selected' => ['Risks.Risks']
                 ],
+
+                //POCOR-9257: start - Add Webhooks submenu under System Setup
+                'SystemSetup.Webhooks' => [
+                    'title' => 'Webhooks',
+                    'parent' => 'SystemSetup',
+                    'link' => false,
+                ],
+                //POCOR-9257: Setup points to new independent WebhooksController
+                'Webhooks.Webhooks' => [
+                    'title' => 'Setup',
+                    'parent' => 'SystemSetup.Webhooks',
+                    'params' => ['plugin' => 'Configuration', 'controller' => 'Webhooks'], //POCOR-9257
+                    'selected' => ['Webhooks.Webhooks'] //POCOR-9257
+                ],
+                'Webhook.WebhookQueue' => [
+                    'title' => 'Queue',
+                    'parent' => 'SystemSetup.Webhooks',
+                    'params' => ['plugin' => 'Alert'],
+                    'selected' => ['Webhook.WebhookQueue']
+                ],
+                'Webhook.WebhookLogs' => [
+                    'title' => 'Log',
+                    'parent' => 'SystemSetup.Webhooks',
+                    'params' => ['plugin' => 'Alert'],
+                    'selected' => ['Webhook.WebhookLogs']
+                ],
+                //POCOR-9257: end
             ];
             $menuNavigation = array_merge($navigations, $getDropdownMenu);
             return $menuNavigation;
@@ -3033,14 +3173,11 @@ class NavigationComponent extends Component
                             'parent' => 'SystemSetup',
                             'link' => false
                         ],
-                        'Credentials.index' => [
+                        'Credentials.Credentials.index' => [ //POCOR-9256
                             'title' => 'Credentials',
                             'parent' => 'API',
                             'selected' => [
-                                'Credentials.view',
-                                'Credentials.add',
-                                'Credentials.edit',
-                                'Credentials.delete'
+                                'Credentials.Credentials'
                             ]
                         ],
                     ];
@@ -3135,16 +3272,13 @@ class NavigationComponent extends Component
                     //     'selected' => ['ApiSecurities.view', 'ApiSecurities.add', 'ApiSecurities.edit', 'ApiSecurities.delete']
                     // ],
                     //POCOR-7312[END]
-                    'Credentials.index' => [
+                    'Credentials.Credentials.index' => [ //POCOR-9256
                         'title' => 'Credentials',
                         'parent' => 'API',
                         'selected' => [
-                            'Credentials.view',
-                            'Credentials.add',
-                            'Credentials.edit',
-                            'Credentials.delete'
-                        ]
-                    ],
+                            'Credentials.Credentials'
+                        ],
+                    ]
                 ];
             }
         } else {
@@ -3232,14 +3366,11 @@ class NavigationComponent extends Component
                     //     'selected' => ['ApiSecurities.view', 'ApiSecurities.add', 'ApiSecurities.edit', 'ApiSecurities.delete']
                     // ],
                     //POCOR-7312[END]
-                    'Credentials.Credentials' => [
+                    'Credentials.Credentials.index' => [ //POCOR-9256
                         'title' => 'Credentials',
                         'parent' => 'API',
                         'selected' => [
-                            'Credentials.view',
-                            'Credentials.add',
-                            'Credentials.edit',
-                            'Credentials.delete'
+                            'Credentials.Credentials'
                         ]
                     ],
                 ];
@@ -3424,6 +3555,7 @@ class NavigationComponent extends Component
                     'ProfileTemplates.Institutions' => [
                         'title' => 'Institutions',
                         'parent' => 'ProfileTemplates',
+                        'params' => ['plugin' => 'ProfileTemplate'], //POCOR-9598: missing plugin param caused MissingControllerException
                         'selected' => [
                             'ProfileTemplates.InstitutionProfiles',
                             'ProfileTemplates.view',
@@ -3435,6 +3567,7 @@ class NavigationComponent extends Component
                     'ProfileTemplates.Classes' => [
                         'title' => 'Classes',
                         'parent' => 'ProfileTemplates',
+                        'params' => ['plugin' => 'ProfileTemplate'], //POCOR-9598: missing plugin param caused MissingControllerException
                         'selected' => [
                             'ProfileTemplates.ClassesProfiles',
                             'Class.view',
@@ -3446,6 +3579,7 @@ class NavigationComponent extends Component
                     'ProfileTemplates.Staff' => [
                         'title' => 'Staff',
                         'parent' => 'ProfileTemplates',
+                        'params' => ['plugin' => 'ProfileTemplate'], //POCOR-9598: missing plugin param caused MissingControllerException
                         'selected' => [
                             'ProfileTemplates.StaffProfiles',
                             'Staff.view',
@@ -3457,6 +3591,7 @@ class NavigationComponent extends Component
                     'ProfileTemplates.Students' => [
                         'title' => 'Students',
                         'parent' => 'ProfileTemplates',
+                        'params' => ['plugin' => 'ProfileTemplate'], //POCOR-9598: missing plugin param caused MissingControllerException
                         'selected' => [
                             'ProfileTemplates.StudentProfiles',
                             'Students.view',
@@ -3477,6 +3612,7 @@ class NavigationComponent extends Component
                 'ProfileTemplates.Institutions' => [
                     'title' => 'Institutions',
                     'parent' => 'ProfileTemplates',
+                    'params' => ['plugin' => 'ProfileTemplate'], //POCOR-9598: missing plugin param caused MissingControllerException
                     'selected' => [
                         'ProfileTemplates.InstitutionProfiles',
                         'ProfileTemplates.view',
@@ -3488,6 +3624,7 @@ class NavigationComponent extends Component
                 'ProfileTemplates.Classes' => [
                     'title' => 'Classes',
                     'parent' => 'ProfileTemplates',
+                    'params' => ['plugin' => 'ProfileTemplate'], //POCOR-9598: missing plugin param caused MissingControllerException
                     'selected' => [
                         'ProfileTemplates.ClassesProfiles',
                         'Class.view',
@@ -3499,6 +3636,7 @@ class NavigationComponent extends Component
                 'ProfileTemplates.Staff' => [
                     'title' => 'Staff',
                     'parent' => 'ProfileTemplates',
+                    'params' => ['plugin' => 'ProfileTemplate'], //POCOR-9598: missing plugin param caused MissingControllerException
                     'selected' => [
                         'ProfileTemplates.StaffProfiles',
                         'Staff.view',
@@ -3510,6 +3648,7 @@ class NavigationComponent extends Component
                 'ProfileTemplates.Students' => [
                     'title' => 'Students',
                     'parent' => 'ProfileTemplates',
+                    'params' => ['plugin' => 'ProfileTemplate'], //POCOR-9598: missing plugin param caused MissingControllerException
                     'selected' => [
                         'ProfileTemplates.StudentProfiles',
                         'Students.view',
@@ -3718,6 +3857,13 @@ class NavigationComponent extends Component
                         'params' => ['plugin' => 'Alert'],
                         'selected' => ['Alerts.Logs']
                     ],
+                    'Alerts.Notices' => [
+                        'title' => 'Notices',
+                        'parent' => 'Administration.Communications',
+                        'params' => ['plugin' => 'Alert'],
+                        'selected' => ['Alerts.Notices']
+                    ],
+
                 ];
             }
         } else {
@@ -3747,6 +3893,13 @@ class NavigationComponent extends Component
                     'params' => ['plugin' => 'Alert'],
                     'selected' => ['Alerts.Logs']
                 ],
+                'Alerts.Notices' => [
+                    'title' => 'Notices',
+                    'parent' => 'Administration.Communications',
+                    'params' => ['plugin' => 'Alert'],
+                    'selected' => ['Alerts.Notices']
+                ],
+
             ];
         }
         return $navfour;
@@ -4193,11 +4346,13 @@ class NavigationComponent extends Component
             'Systems.StaffPolicies' => [
                 'title' => 'Leaves',
                 'parent' => 'Administration.Staff',
+                'params' => ['plugin' => 'System'], // POCOR-9584
                 'link' => true,
             ],
             'Systems.StaffEntitlements' => [
                 'title' => 'Entitlements',
                 'parent' => 'Administration.Staff',
+                'params' => ['plugin' => 'System'], // POCOR-9584
                 'link' => true,
             ],
 
@@ -4281,6 +4436,8 @@ class NavigationComponent extends Component
                             'Scholarships.Applications.index',
                             'UsersDirectory.index',
                             'UsersDirectory.view',
+                            'Scholarships.UsersDirectory.index',//POCOR-9435
+                            'Scholarships.UsersDirectory.view',//POCOR-9435
                             'Scholarships.Identities.index',
                             'Scholarships.Identities.view',
                             'Scholarships.Nationalities.index',
@@ -4290,6 +4447,7 @@ class NavigationComponent extends Component
                             'Scholarships.Guardians.index',
                             'Scholarships.Guardians.view',
                             'Scholarships.Histories',
+                            'Scholarships.Qualifications',
                             'Scholarships.ScholarshipApplicationInstitutionChoices.index',
                             'Scholarships.ScholarshipApplicationInstitutionChoices.add',
                             'Scholarships.ScholarshipApplicationAttachments',
@@ -4349,19 +4507,22 @@ class NavigationComponent extends Component
                     'title' => 'Applications',
                     'parent' => 'Administration.Scholarships',
                     'params' => ['plugin' => 'Scholarship'],
-                    'selected' => [
-                        'Scholarships.Applications.index',
-                        'UsersDirectory.index',
-                        'UsersDirectory.view',
-                        'Scholarships.Identities.index',
-                        'Scholarships.Identities.view',
-                        'Scholarships.Nationalities.index',
-                        'Scholarships.Nationalities.view',
-                        'Scholarships.Contacts.index',
+                        'selected' => [
+                            'Scholarships.Applications.index',
+                            'UsersDirectory.index',
+                            'UsersDirectory.view',
+                            'Scholarships.UsersDirectory.index', //POCOR-9435
+                            'Scholarships.UsersDirectory.view', //POCOR-9435
+                            'Scholarships.Identities.index',
+                            'Scholarships.Identities.view',
+                            'Scholarships.Nationalities.index',
+                            'Scholarships.Nationalities.view',
+                            'Scholarships.Contacts.index',
                         'Scholarships.Contacts.view',
                         'Scholarships.Guardians.index',
                         'Scholarships.Guardians.view',
                         'Scholarships.Histories',
+                        'Scholarships.Qualifications',
                         'Scholarships.ScholarshipApplicationInstitutionChoices.index',
                         'Scholarships.ScholarshipApplicationInstitutionChoices.add',
                         'Scholarships.ScholarshipApplicationInstitutionChoices.view',
@@ -4721,7 +4882,7 @@ class NavigationComponent extends Component
         $roles = [];
         $restrictedTo = [];
         $event = $this->controller->dispatchEvent('Controller.Navigation.onUpdateRoles', null, $this);
-        //    dd($event->getResult());
+      //  dd($event->getResult());
         // POCOR-8527 start fix roles for navs
         if ($event->getResult()) {
             $result = $event->getResult();
@@ -4754,13 +4915,27 @@ class NavigationComponent extends Component
                     $params = ['plugin' => 'Systems'];
                     $url = $this->getLink($key, $params);
                 }
+                //POCOR-9429
+                if($url['controller'] == 'Profiles' || $url['action'] == 'Personal'){
+                   continue;
+                }
                 // POCOR-8128 end
                 // Ensure $url is an array and has necessary keys
                 if (!is_array($url) || !isset($url['controller'], $url['action'], $url['plugin'])) {
                     // Log or handle the case where $url is not as expected
                     // Example: Log error and continue or skip this navigation item
-                    unset($navigations[$key]);
-                    continue;
+                    //POCOR-9256 start
+                    $allowedRoutes = [
+                        ['Labels', 'Labels'],
+                        ['Credentials', 'Credentials'],
+                    ];
+
+                    if (!in_array([$url['controller'], $url['action']], $allowedRoutes)) {
+                        unset($navigations[$key]);
+                        continue;
+                    }
+                    //POCOR-9256 end
+
                 }
 
                 // Check if $restrictedTo is an array
@@ -5108,6 +5283,7 @@ class NavigationComponent extends Component
             'StaffClasses',
             'StaffSubjects',
             'StaffLeave',
+            'StaffEntitlement', // POCOR-9287
             'StaffAttendances',
             'StaffBehaviours',
             'StaffAppraisals',

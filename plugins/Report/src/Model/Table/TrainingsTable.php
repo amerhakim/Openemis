@@ -4,7 +4,7 @@ namespace Report\Model\Table;
 use ArrayObject;
 use Cake\ORM\Entity;
 use Cake\ORM\Query;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Http\ServerRequest;
 use App\Model\Table\AppTable;
 use Cake\Validation\Validator;
@@ -33,7 +33,7 @@ class TrainingsTable extends AppTable
         $this->addBehavior('Excel', ['pages' => false]);
         $this->addBehavior('Report.ReportList');
         // Starts POCOR-6592
-        $this->belongsTo('Users', ['className' => 'Security.Users', 'foreignKey' => 'guardian_id']);
+        $this->belongsTo('Users', ['className' => 'Security.Users', 'foreignKey' => 'is_guardian']);
         $this->addBehavior('OpenEmis.Autocomplete');
         $this->addBehavior('User.User');
         $this->addBehavior('User.AdvancedNameSearch');
@@ -42,7 +42,7 @@ class TrainingsTable extends AppTable
     
 
     //POCOR - 7415 start
-    public function addBeforeAction(Event $event)
+    public function addBeforeAction(EventInterface $event)
     {
         $this->ControllerAction->field('area_education_id', ['type' => 'hidden', 'attr' => ['label'=>'Area Name']]);
     }
@@ -66,7 +66,7 @@ class TrainingsTable extends AppTable
             });
     }
 
-    public function beforeAction(Event $event)
+    public function beforeAction(EventInterface $event)
     {
         // fix header and breadcrumbs
         $controllerName = $this->controller->getName();
@@ -99,8 +99,8 @@ class TrainingsTable extends AppTable
         //End:POCOR-6829
         // Starts POCOR-6592
         if ($this->request->getData()[$this->getAlias()]['feature'] ==  'Report.EmployeeTrainingCard') {
-            $this->ControllerAction->field('guardian_id');
-            $this->ControllerAction->field('format'); 
+            $this->ControllerAction->field('is_guardian');
+            // $this->ControllerAction->field('format'); 
         }else if ($feature == 'Report.TrainingSessionParticipants'){//POCOR-6828 starts add condition for report TrainingSessionParticipants
             $this->ControllerAction->field('status'); 
             $this->ControllerAction->field('institution_status');
@@ -135,7 +135,7 @@ class TrainingsTable extends AppTable
         // End POCOR-6596 Changed position of format field
     }
 
-    public function onUpdateFieldFeature(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldFeature(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'add') {
             $option = $this->controller->getFeatureOptions($this->getAlias());
@@ -151,7 +151,7 @@ class TrainingsTable extends AppTable
         }
     }
 
-    public function onUpdateFieldTrainingNeedType(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldTrainingNeedType(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'add') {
             if (isset($this->request->getData($this->getAlias())['feature'])) {
@@ -168,7 +168,7 @@ class TrainingsTable extends AppTable
         }
     }
 
-    public function onUpdateFieldTrainingCourseId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldTrainingCourseId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'add') {
             if (isset($this->request->getData($this->getAlias())['feature'])) {
@@ -187,16 +187,16 @@ class TrainingsTable extends AppTable
         }
     }
 
-    public function addOnChangeTrainingCourseId(Event $event, Entity $entity, ArrayObject $data, ArrayObject $options)
+    public function addOnChangeTrainingCourseId(EventInterface $event, Entity $entity, ArrayObject $data, ArrayObject $options)
     {
-        if (array_key_exists($this->getAlias(), $data)) {
-            if (array_key_exists('training_session_id', $data[$this->getAlias()])) {
+        if (array_key_exists($this->getAlias(), (array) $data)) {
+            if (array_key_exists('training_session_id', (array) $data[$this->getAlias()])) {
                 unset($data[$this->getAlias()]['training_session_id']);
             }
         }
     }
 
-    public function onUpdateFieldTrainingSessionId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldTrainingSessionId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'add') {
             if (isset($this->request->getData($this->getAlias())['feature'])) {
@@ -220,7 +220,7 @@ class TrainingsTable extends AppTable
         }
     }
     //POCOR-6637::START
-    public function addAfterAction(Event $event, Entity $entity)
+    public function addAfterAction(EventInterface $event, Entity $entity)
     {
         if ($entity->has('feature')) {
             $feature = $entity->feature;
@@ -247,7 +247,7 @@ class TrainingsTable extends AppTable
     }
     //POCOR-6637::END
 
-    public function onUpdateFieldStatus(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldStatus(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         $excludedFeature = ['Report.TrainingSessionParticipants', 'Report.TrainingTrainers', 'Report.TrainersSessions', 'Report.ReportTrainingNeedStatistics','Report.TrainingEmployeeQualification']; // POCOR-6569
 
@@ -296,13 +296,11 @@ class TrainingsTable extends AppTable
     * @ticket POCOR-6592
     */
     // Starts POCOR-6592
-    public function onUpdateFieldGuardianId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldIsGuardian(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'add') {
-            
             if (isset($this->request->getData($this->getAlias())['feature'])) {
                 $feature = $this->request->getData($this->getAlias())['feature'];
-
                 if (in_array($feature, ['Report.EmployeeTrainingCard'])) {
                     $attr['type'] = 'autocomplete';
                     $attr['target'] = ['key' => 'guardian_id', 'name' => $this->aliasField('guardian_id')];
@@ -313,10 +311,9 @@ class TrainingsTable extends AppTable
                         $action = 'Trainings';
                     }
                     //POCOR-8249 change ajax file 
-                    $attr['url'] = ['controller' => $this->controller->name, 'action' => $action, 'ajaxUserAutocomplete'];
-                   
+                    $attr['url'] = ['controller' => $this->controller->getName(), 'action' => $action, 'ajaxUserAutocomplete'];
                     $requestData = $this->request->getData();
-                    if (isset($requestData) && !empty($requestData[$this->getAlias()]['guardian_id'])) {
+                    if (isset($requestData) && !empty($requestData[$this->getAlias()]['is_guardian'])) {
                         $guardianId = $requestData[$this->getAlias()]['guardian_id'];
                         $guardianName = $this->Users->get($guardianId)->name_with_id;
 
@@ -343,7 +340,7 @@ class TrainingsTable extends AppTable
         return $events;
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize = true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize = true)
     {
         switch ($field) {
             case 'feature':
@@ -360,7 +357,7 @@ class TrainingsTable extends AppTable
                 return __('Status');
             case 'training_session_id':
                 return __('Training Session');
-            case 'guardian_id':
+            case 'is_guardian':
                 return __('Staff');
             case 'session_start_date':
                 return __('Session Start Date');
@@ -383,7 +380,7 @@ class TrainingsTable extends AppTable
         }
     }
     //ENDS POCOR-6592
-    public function onUpdateFieldInstitutionStatus(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldInstitutionStatus(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         $includedFeature     = ['Report.ReportTrainingNeedStatistics'];
         $InstitutionStatuses = TableRegistry::getTableLocator()->get('Institution.Statuses');
@@ -405,7 +402,7 @@ class TrainingsTable extends AppTable
         }
     }
 
-    public function onUpdateFieldAcademicPeriodId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldAcademicPeriodId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         $includedFeature = ['Report.ReportTrainingNeedStatistics','Report.TrainingTrainers','Report.TrainingSessionParticipants'];//POCOR-6828 add 'Report.TrainingSessionParticipants'
         if (isset($request->getData($this->getAlias())['feature'])) {
@@ -431,7 +428,7 @@ class TrainingsTable extends AppTable
      * @author Anand Malvi <anand.malvi@mail.valuecoders.com>
      * @ticket POCOR-6569
      */
-    public function onUpdateFieldTrainerName(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldTrainerName(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         $includedFeature = ['Report.TrainersSessions'];
         if (isset($request->getData($this->getAlias())['feature'])) {
@@ -483,7 +480,7 @@ class TrainingsTable extends AppTable
      * @author Anand Malvi <anand.malvi@mail.valuecoders.com>
      * @ticket POCOR-6596
      */
-    public function onUpdateFieldStartDate(Event $event, array $attr, $action, $request)
+    public function onUpdateFieldStartDate(EventInterface $event, array $attr, $action, $request)
     {
         $feature = $this->request->getData($this->getAlias())['feature'];
         $includedFeature = ['Report.TrainersSessions', 'Report.TrainingResults'];
@@ -501,7 +498,7 @@ class TrainingsTable extends AppTable
      * @author Anand Malvi <anand.malvi@mail.valuecoders.com>
      * @ticket POCOR-6596
      */
-    public function onUpdateFieldEndDate(Event $event, array $attr, $action, $request)
+    public function onUpdateFieldEndDate(EventInterface $event, array $attr, $action, $request)
     {
         $feature = $this->request->getData($this->getAlias())['feature'];
         $includedFeature = ['Report.TrainersSessions', 'Report.TrainingResults'];
@@ -531,7 +528,7 @@ class TrainingsTable extends AppTable
      * @ticket POCOR-6593
      */
     // Starts POCOR-6593
-    public function onUpdateFieldSessionStartDate(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldSessionStartDate(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         $feature = $this->request->getData($this->getAlias())['feature'];
         if ($feature!='Report.TrainingSessions') {
@@ -540,7 +537,7 @@ class TrainingsTable extends AppTable
         return $attr;
     }
 
-    public function onUpdateFieldSessionEndDate(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldSessionEndDate(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         $feature = $this->request->getData($this->getAlias())['feature'];
         if ($feature!='Report.TrainingSessions') {
@@ -549,7 +546,7 @@ class TrainingsTable extends AppTable
         return $attr;
     }
 
-    public function onUpdateFieldAreaEducationId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldAreaEducationId(EventInterface $event, array $attr, $action, ServerRequest $request)
     { 
         if (isset($this->request->getData($this->getAlias())['feature'])) {
             $feature = $this->request->getData($this->getAlias())['feature'];
@@ -589,7 +586,7 @@ class TrainingsTable extends AppTable
      * @author Anand Malvi <anand.malvi@mail.valuecoders.com>
      * @ticket POCOR-6596
      */
-    public function onUpdateFieldSessionName(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldSessionName(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         $includedFeature = ['Report.TrainingResults'];
         if (isset($request->getData($this->getAlias())['feature'])) {
@@ -618,7 +615,7 @@ class TrainingsTable extends AppTable
      * @author Anand Malvi <anand.malvi@mail.valuecoders.com>
      * @ticket POCOR-6596
      */
-    public function onUpdateFieldAreaId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldAreaId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         $includedFeature = ['Report.TrainingResults'];
         if (isset($request->getData($this->getAlias())['feature'])) {
@@ -640,11 +637,11 @@ class TrainingsTable extends AppTable
     {
         $this->controller->autoRender = false;
         $this->ControllerAction->autoRender = false;
-        $Users = TableRegistry::get('Security.Users');
+        $Users = TableRegistry::getTableLocator()->get('Security.Users');
         if ($this->request->is(['ajax'])) {
-            $term = $this->request->query['term'];
+            $term = $this->request->getQuery['term'];
 
-            $UserIdentitiesTable = TableRegistry::get('User.Identities');
+            $UserIdentitiesTable = TableRegistry::getTableLocator()->get('User.Identities');
 
             $query = $Users
                 ->find()
@@ -658,7 +655,7 @@ class TrainingsTable extends AppTable
                     $Users->aliasField('id')
                 ])
                 ->leftJoin(
-                    [$UserIdentitiesTable->alias() => $UserIdentitiesTable->table()],
+                    [$UserIdentitiesTable->getAlias() => $UserIdentitiesTable->getTable()],
                     [
                         $UserIdentitiesTable->aliasField('security_user_id') . ' = ' . $Users->aliasField('id')
                     ]

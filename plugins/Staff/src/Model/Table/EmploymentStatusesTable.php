@@ -3,7 +3,7 @@ namespace Staff\Model\Table;
 
 use ArrayObject;
 use Cake\ORM\Entity;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Validation\Validator;
 use App\Model\Table\ControllerActionTable;
 use Cake\ORM\TableRegistry;
@@ -39,7 +39,7 @@ class EmploymentStatusesTable extends ControllerActionTable {
             ->allowEmpty('file_content');
     }
 
-    public function beforeAction(Event $event, ArrayObject $extra) {
+    public function beforeAction(EventInterface $event, ArrayObject $extra) {
         if($this->action == 'download'){
             return;
         }
@@ -56,14 +56,13 @@ class EmploymentStatusesTable extends ControllerActionTable {
 		$this->setFieldOrder(['status_type_id', 'status_date', 'comment', 'file_content']);
 
         $this->setupTabElements();
-        
         $session = $this->request->getSession();
         $controllerName = $this->controller->getName();
         if ($controllerName == 'Profiles')
         {
             $header = $session->read('Auth.User.name');
         } else {
-            $userTable = TableRegistry::get('Security.Users');
+            $userTable = TableRegistry::getTableLocator()->get('Security.Users');
             $staffId = $this->getStaffID();
             $header = $userTable->get($staffId)->name;
         }
@@ -72,7 +71,7 @@ class EmploymentStatusesTable extends ControllerActionTable {
         $this->controller->set('contentHeader', $header);
         $alias = $this->alias;
         $this->controller->Navigation->substituteCrumb($this->getHeader($alias), __('Statuses'));
-            
+
         // Start POCOR-5188
         if($this->request->getParam('controller') == 'Staff'){
 			$is_manual_exist = $this->getManualUrl('Institutions','Employment Status','Staff - Career');
@@ -115,6 +114,9 @@ class EmploymentStatusesTable extends ControllerActionTable {
 		// End POCOR-5188
         $queryString = $this->getQueryString();
         $data['staff_id'] = $queryString['staff_id'];
+        if(empty($data['staff_id'])){
+            $data['staff_id'] = $session->read('Auth.User.id');
+        }
         $this->field('staff_id', ['type' => 'hidden', 'value' => $data['staff_id']]);
 	}
 
@@ -137,7 +139,7 @@ class EmploymentStatusesTable extends ControllerActionTable {
         ];
 
         // will do the comparison with threshold when retrieving the absence data
-        $licenseData = $this->find()
+        $alertData = $this->find()
             ->select([
                 'EmploymentStatusTypes.name',
                 'status_date',
@@ -161,10 +163,10 @@ class EmploymentStatusesTable extends ControllerActionTable {
             ])
             ->enableHydration(false);
 
-        return $licenseData->toArray();
+        return $alertData->toArray();
     }
 
-	public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize=true)
+	public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize=true)
     {
         if ($field == 'status_type_id') {
             return __('Status Type');

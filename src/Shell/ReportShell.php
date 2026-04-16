@@ -6,6 +6,7 @@ use ArrayObject;
 use Cake\Console\Shell;
 use Cake\ORM\TableRegistry;
 use Cake\Datasource\Exception\RecordNotFoundException;
+use Cake\I18n\FrozenTime;
 use Report\Model\Table\ReportProgressTable as Process;
 
 class ReportShell extends Shell
@@ -13,7 +14,7 @@ class ReportShell extends Shell
     public function initialize(): void
     {
         parent::initialize();
-        $this->loadModel('Report.ReportProgress');
+        $this->ReportProgress = $this->fetchTable('Report.ReportProgress');
     }
 
     public function main()
@@ -62,7 +63,7 @@ class ReportShell extends Shell
                 $excelParams['requestQuery'] = $params;
                 $excelParams['process'] = $entity;
 
-                $table = TableRegistry::get($excelParams['className']);
+                $table = TableRegistry::getTableLocator()->get($excelParams['className']);
                 echo "$date: Start Processing $name\n";
                 echo "$date: Process ID: $id; Table Report.CustomReports\n";
                 try {
@@ -71,9 +72,23 @@ class ReportShell extends Shell
                     $this->printErrorAndSetProcessFault($e, $id);
                     throw $e;
                 }
+                // Mark completed (background shell may not trigger event)
+                if ($excelParams->offsetExists('file_path')) {
+                    $expiryDate = (new FrozenTime())->addDays(5);
+                    $this->ReportProgress->updateAll(
+                        [
+                            'status' => Process::COMPLETED,
+                            'file_path' => $excelParams['file_path'],
+                            'expiry_date' => $expiryDate,
+                            'modified' => new FrozenTime(),
+                        ],
+                        ['id' => $id]
+                    );
+                }
+                echo "$date: End Processing $name\n";
 
             } else {
-                $table = TableRegistry::get($feature);
+                $table = TableRegistry::getTableLocator()->get($feature);
                 echo "$date: Start Processing $name\n";
                 echo "$date: Process ID: $id; Table $feature\n";
                 try {
@@ -99,14 +114,14 @@ class ReportShell extends Shell
             $name = $entity->name;
 
             if ($entity->module == 'CustomReports') {
-                $table = TableRegistry::get('Report.CustomReports');
+                $table = TableRegistry::getTableLocator()->get('Report.CustomReports');
                 echo date('d-m-Y H:i:s') . ': Start Processing ' . $name . "\n";
                 $table->generateCSV(['process' => $entity, 'requestQuery' => $params]);
                 echo date('d-m-Y H:i:s') . ': End Processing ' . $name . "\n";
             }
             /*PCORO-6403 Starts*/
             if ($entity->module == 'InstitutionStatistics') {
-                $table = TableRegistry::get('Institution.InstitutionStatistics');
+                $table = TableRegistry::getTableLocator()->get('Institution.InstitutionStatistics');
                 echo date('d-m-Y H:i:s') . ': Start Processing ' . $name . "\n";
                 $table->generateCSV(['process' => $entity, 'requestQuery' => $params]);
                 echo date('d-m-Y H:i:s') . ': End Processing ' . $name . "\n";
@@ -127,7 +142,7 @@ class ReportShell extends Shell
         pr($error);
         echo $error;
         $this->ReportProgress->updateAll(
-            ['status' => PROCESS::ERROR, 'error_message' => $error],
+            ['status' => Process::ERROR, 'error_message' => $error],
             ['id' => $id]
         );
         throw $e;

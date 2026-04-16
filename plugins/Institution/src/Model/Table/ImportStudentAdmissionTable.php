@@ -9,10 +9,9 @@ use Cake\Collection\Collection;
 use Cake\Controller\Component;
 use Cake\Datasource\Exception\RecordNotFoundException;
 use Cake\Datasource\Exception\InvalidPrimaryKeyException;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\ORM\Entity;
 use Cake\ORM\TableRegistry;
-use Cake\Network\Request;
 use DateTimeInterface;
 use DateTime;
 use mysql_xdevapi\Exception;
@@ -49,9 +48,10 @@ class ImportStudentAdmissionTable extends AppTable
         $this->Workflows = TableRegistry::get('Workflow.Workflows');
         $this->EducationGrades = TableRegistry::get('Education.EducationGrades');
         $this->AcademicPeriods = TableRegistry::get('AcademicPeriod.AcademicPeriods');
+        $this->IdentityTypes = TableRegistry::get('FieldOption.IdentityTypes');
     }
 
-    public function addAfterAction(Event $event, Entity $entity)
+    public function addAfterAction(EventInterface $event, Entity $entity)
     {
         $this->ControllerAction->field('academic_period_id', [
             'type' => 'select',
@@ -62,8 +62,13 @@ class ImportStudentAdmissionTable extends AppTable
         ]);
     }
 
-    public function onUpdateFieldAcademicPeriodId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldAcademicPeriodId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
+        $session = $this->request->getSession();
+        $academic_period_id = $this->request->getData()['ImportStudentAdmission']['academic_period_id'];
+        if(!empty($academic_period_id)){
+           $session->write('period', $academic_period_id);
+        }
         list($periodOptions, $selectedPeriod) = array_values(
             $this->getAcademicPeriod($this->request->getQuery('period'), true)
         );
@@ -75,16 +80,23 @@ class ImportStudentAdmissionTable extends AppTable
         return $attr;
     }
 
-    public function addEditOnChangeAcademicPeriod(Event $event, Entity $entity, ArrayObject $data, ArrayObject $options)
+    public function addEditOnChangeAcademicPeriod(EventInterface $event, Entity $entity, ArrayObject $data, ArrayObject $options)
     {
         $request = $this->request;
+
         if ($request->is(['post', 'put'])) {
             $thisAlias = $this->getAlias();
             $requestData = $request->getData();
             if (isset($requestData[$thisAlias])) {
                 if (isset($requestData[$thisAlias]['academic_period_id'])) {
-                    $academic_period_id = $requestData[$thisAlias]['academic_period_id'];
-                    $request->getQuery['period'] = $academic_period_id;
+                    //POCOR-9394[START]
+                    //$academic_period_id = $requestData[$thisAlias]['academic_period_id'];
+                    $academic_period_id = $request->getData()['ImportStudentAdmission']['academic_period_id'];
+                    //$this->request->getSession()->write('period', $academic_period_id);
+                    //$request->getQuery['period'] = $academic_period_id;
+
+                    //$requestWithParams = $this->request->withQueryParams($academic_period_id);
+                    //POCOR-9394[END]
                     $this->gradesInInstitution = $this->getCustomInstitudeGradeIds($academic_period_id);
                 }
             }
@@ -137,6 +149,38 @@ class ImportStudentAdmissionTable extends AppTable
             ->toArray();
     }
 
+    // public function beforeAction($event)
+    // {
+    //     $session = $this->request->getSession();
+    //     if ($session->check('Institution.Institutions.id')) {
+    //         $this->institutionId = $session->read('Institution.Institutions.id');
+    //         $academicPeriodId = $this->AcademicPeriods->getCurrent();
+    //         $requestQuery = $this->request->getQuery();
+    //         if (isset($requestQuery['period']) && !empty($requestQuery['period'])) {
+    //             $academicPeriodId = $requestQuery['period'];
+    //         }
+    //         $this->academicPeriodId = $academicPeriodId;
+    //         $this->gradesInInstitution = $this->getCustomInstitudeGradeIds($academicPeriodId);
+    //     } else {
+    //         $this->institutionId = false;
+    //         $academicPeriodId = $this->AcademicPeriods->getCurrent();
+    //         $this->academicPeriodId = $academicPeriodId;
+    //         $this->gradesInInstitution = [];
+    //     }
+    //     //POCOR-8343 Start
+
+    //     if(empty($this->institutionId) && $this->request->getParam('pass')[0] != 'downloadFailed' && $this->request->getParam('pass')[0] != 'downloadPassed' && isset($this->request->getParam('pass')[1])) {
+    //         $queryString = $this->paramsDecode($this->request->getParam('pass')[1]);
+    //         $this->institutionId = isset($queryString['institution_id']) ? $queryString['institution_id'] : $this->institutionId ;
+    //         if(empty( $this->academicPeriodId )) {
+    //             $academicPeriodId = $this->AcademicPeriods->getCurrent();
+    //             $this->academicPeriodId = $academicPeriodId;
+    //         }
+    //         $this->gradesInInstitution = $this->getCustomInstitudeGradeIds($academicPeriodId);
+    //     }
+    //     //POCOR-8343 End
+    // }
+
     public function beforeAction($event)
     {
         $session = $this->request->getSession();
@@ -155,8 +199,24 @@ class ImportStudentAdmissionTable extends AppTable
             $this->academicPeriodId = $academicPeriodId;
             $this->gradesInInstitution = [];
         }
+        //$academic_period_id = $this->request->getData()['ImportStudentAdmission']['academic_period_id'];
+        $academic_period_id = $session->read('period');
+        if(empty($academic_period_id)){
+            $session->delete('period');
+            $academicPeriodOptions = $this->AcademicPeriods->getYearList();
+            $academic_period_id = array_key_first($academicPeriodOptions);
+            $session->write('period', $academic_period_id);
+        }else{
+            //$academicPeriodOptions = $this->AcademicPeriods->getYearList();
+            //$academic_period_id = array_key_first($academicPeriodOptions);
+            $checkKey = $session->read('period');
+            if(empty($checkKey)){
+            $session->write('period', $academic_period_id);
+            }
+            //$session->write('period', $academic_period_id);
+        }
         //POCOR-8343 Start
-        
+
         if(empty($this->institutionId) && $this->request->getParam('pass')[0] != 'downloadFailed' && $this->request->getParam('pass')[0] != 'downloadPassed' && isset($this->request->getParam('pass')[1])) {
             $queryString = $this->paramsDecode($this->request->getParam('pass')[1]);
             $this->institutionId = isset($queryString['institution_id']) ? $queryString['institution_id'] : $this->institutionId ;
@@ -182,13 +242,13 @@ class ImportStudentAdmissionTable extends AppTable
         return $events;
     }
 
-    public function onGetBreadcrumb(Event $event, ServerRequest $request, Component $Navigation, $persona)
+    public function onGetBreadcrumb(EventInterface $event, ServerRequest $request, Component $Navigation, $persona)
     {
         $crumbTitle = $this->getHeader($this->getAlias());
         $Navigation->substituteCrumb($crumbTitle, $crumbTitle);
     }
 
-    public function onImportCheckUnique(Event $event, $sheet, $row, $columns, ArrayObject $tempRow, ArrayObject $importedUniqueCodes, ArrayObject $rowInvalidCodeCols)
+    public function onImportCheckUnique(EventInterface $event, $sheet, $row, $columns, ArrayObject $tempRow, ArrayObject $importedUniqueCodes, ArrayObject $rowInvalidCodeCols)
     {
         $columns = new Collection($columns);
         $filtered = $columns->filter(function ($value, $key, $iterator) {
@@ -210,15 +270,18 @@ class ImportStudentAdmissionTable extends AppTable
         $tempRow['institution_class_id'] = null;
     }
 
-    public function onImportUpdateUniqueKeys(Event $event, ArrayObject $importedUniqueCodes, Entity $entity)
+    public function onImportUpdateUniqueKeys(EventInterface $event, ArrayObject $importedUniqueCodes, Entity $entity)
     {
         $importedUniqueCodes[] = $entity->student_id;
     }
 
-    public function onImportPopulateAcademicPeriodsData(Event $event, $lookupPlugin, $lookupModel, $lookupColumn, $translatedCol, ArrayObject $data, $columnOrder)
+    public function onImportPopulateAcademicPeriodsData(EventInterface $event, $lookupPlugin, $lookupModel, $lookupColumn, $translatedCol, ArrayObject $data, $columnOrder)
     {
-        $lookedUpTable = TableRegistry::get($lookupPlugin . '.' . $lookupModel);
-        $academicPeriodId = $this->AcademicPeriods->getCurrent();
+        $lookedUpTable = TableRegistry::getTableLocator()->get($lookupPlugin . '.' . $lookupModel);
+        //POCOR-9394[START]
+        // $academicPeriodId = $this->AcademicPeriods->getCurrent();
+        $academicPeriodId = $this->request->getSession()->read('period') ?? $this->AcademicPeriods->getCurrent();
+        //POCOR-9394[END]
         $requestQuery = $this->request->getQuery();
         if (isset($requestQuery['period']) && !empty($requestQuery['period'])) {
             $academicPeriodId = $requestQuery['period'];
@@ -244,27 +307,40 @@ class ImportStudentAdmissionTable extends AppTable
         }
     }
 
-    public function onImportPopulateEducationGradesData(Event $event, $lookupPlugin, $lookupModel, $lookupColumn, $translatedCol, ArrayObject $data, $columnOrder)
+    public function onImportPopulateEducationGradesData(EventInterface $event, $lookupPlugin, $lookupModel, $lookupColumn, $translatedCol, ArrayObject $data, $columnOrder)
     {
-        $lookedUpTable = TableRegistry::get($lookupPlugin . '.' . $lookupModel);
+        $session = $this->request->getSession();
+        $lookedUpTable = TableRegistry::getTableLocator()->get($lookupPlugin . '.' . $lookupModel);
         $programmeHeader = $this->getExcelLabel($lookedUpTable, 'education_programme_id');
         $translatedReadableCol = $this->getExcelLabel($lookedUpTable, 'name');
         $data[$columnOrder]['lookupColumn'] = 3;
         $data[$columnOrder]['data'][] = [$programmeHeader, $translatedReadableCol, $translatedCol];
+        $academic_period_id = $session->read('period');
         if (!empty($this->gradesInInstitution)) {
+            //POCOR-9394
+            $subquery = $this->InstitutionGrades->find()
+                        ->select(['education_grade_id'])
+                        ->where([
+                            'InstitutionGrades.academic_period_id' => $academic_period_id,
+                            'InstitutionGrades.institution_id' => $this->institutionId
+                        ]);
+            //POCOR-9394
             $modelData = $lookedUpTable->find('all')
                 ->contain(['EducationProgrammes'])
                 ->select(['code', 'name', 'EducationProgrammes.name'])
                 ->where([
-                    $lookedUpTable->aliasField('visible') . ' = 1'
+                    $lookedUpTable->aliasField('visible') . ' = 1',
+                    'EducationGrades.id IN' => $subquery // POCOR-9394
                 ])
                 ->order([
                     $lookupModel . '.order',
                     $lookupModel . '.education_programme_id'
-                ])
-                ->where([
-                    $lookedUpTable->aliasField('id') . ' IN' => $this->gradesInInstitution
                 ]);
+                //POCOR-9394
+                // ->where([
+                //     $lookedUpTable->aliasField('id') . ' IN' => $this->gradesInInstitution
+                // ]);
+                //POCOR-9394
             if (!empty($modelData)) {
                 foreach ($modelData->toArray() as $row) {
                     $data[$columnOrder]['data'][] = [
@@ -277,12 +353,12 @@ class ImportStudentAdmissionTable extends AppTable
         }
     }
 
-    public function onImportPopulateStudentUserData(Event $event, $lookupPlugin, $lookupModel, $lookupColumn, $translatedCol, ArrayObject $data, $columnOrder)
+    public function onImportPopulateStudentUserData(EventInterface $event, $lookupPlugin, $lookupModel, $lookupColumn, $translatedCol, ArrayObject $data, $columnOrder)
     {
         unset($data[$columnOrder]);
     }
 
-    public function onImportPopulateInstitutionClassesData(Event $event, $lookupPlugin, $lookupModel, $lookupColumn, $translatedCol, ArrayObject $data, $columnOrder)
+    public function onImportPopulateInstitutionClassesData(EventInterface $event, $lookupPlugin, $lookupModel, $lookupColumn, $translatedCol, ArrayObject $data, $columnOrder)
     {
         try {
             $institution = $this->Institutions->get($this->institutionId);
@@ -325,18 +401,22 @@ class ImportStudentAdmissionTable extends AppTable
 
     private function populateInstitutionClassesData()
     {
-
-        $academicPeriodId = $this->academicPeriodId;
+        //POCOR-9394[START]
+        $academicPeriodId = $this->request->getSession()->read('period') ?? $this->AcademicPeriods->getCurrent();
+        if(empty($academicPeriodId)){
+            $academicPeriodId = $this->academicPeriodId;
+        }
+        //POCOR-9394[END]
         $academicPeriod = $this->AcademicPeriods->get($academicPeriodId);
-        $InstitutionClasses = TableRegistry::get('Institution.InstitutionClasses');
+        $InstitutionClasses = TableRegistry::getTableLocator()->get('Institution.InstitutionClasses');
         $modelData = [];
         $modelData[$academicPeriod->code] = $InstitutionClasses->getClassOptions($academicPeriodId, $this->institutionId);
         return $modelData;
     }
 //POCOR-7716 start (For removing workflowstep (status_id) in export functionality)
-    // public function onImportPopulateWorkflowStepsData(Event $event, $lookupPlugin, $lookupModel, $lookupColumn, $translatedCol, ArrayObject $data, $columnOrder)
+    // public function onImportPopulateWorkflowStepsData(EventInterface $event, $lookupPlugin, $lookupModel, $lookupColumn, $translatedCol, ArrayObject $data, $columnOrder)
     // {
-    //     $lookedUpTable = TableRegistry::get($lookupPlugin . '.' . $lookupModel);
+    //     $lookedUpTable = TableRegistry::getTableLocator()->get($lookupPlugin . '.' . $lookupModel);
 
     //     $workflowResult = $this->Workflows
     //         ->find()
@@ -462,7 +542,12 @@ class ImportStudentAdmissionTable extends AppTable
      */
     private function checkEducationGrade(ArrayObject &$tempRow, ArrayObject &$originalRow)
     {
-        $academicPeriodId = $this->academicPeriodId;
+        //POCOR-9394[START]
+        $academicPeriodId = $this->request->getSession()->read('period') ?? $this->AcademicPeriods->getCurrent();
+        if(empty($academicPeriodId)){
+            $academicPeriodId = $this->academicPeriodId;
+        }
+        //POCOR-9394[END]
         $originalEducationGradeCode = '';
         if (isset($originalRow[1])) {
             $originalEducationGradeCode = $originalRow[1];
@@ -476,8 +561,12 @@ class ImportStudentAdmissionTable extends AppTable
 
     private function checkAcademicPeriodId(ArrayObject &$tempRow, ArrayObject &$rowInvalidCodeCols)
     {
-
-        $academicPeriodId = $this->academicPeriodId;
+        //POCOR-9394[START]
+        $academicPeriodId = $this->request->getSession()->read('period') ?? $this->AcademicPeriods->getCurrent();
+        if(empty($academicPeriodId)){
+            $academicPeriodId = $this->academicPeriodId;
+        }
+        //POCOR-9394[END]
         $academicPeriodLevel = $this->getAcademicPeriodLevel($academicPeriodId);
         if (is_array( $academicPeriodLevel) && count($academicPeriodLevel) > 0) {
             if ($academicPeriodLevel[0]['academic_period_level_id'] != 1) { //if the level is not year
@@ -490,7 +579,10 @@ class ImportStudentAdmissionTable extends AppTable
 
     private function checkAcademicPeriod(ArrayObject &$tempRow, ArrayObject &$rowInvalidCodeCols)
     {
-        $academicPeriodId = $this->academicPeriodId;
+        $academicPeriodId = $this->request->getSession()->read('period') ?? $this->AcademicPeriods->getCurrent();
+        if(empty($academicPeriodId)){
+            $academicPeriodId = $this->academicPeriodId;
+        }
         $start_date = $tempRow['start_date'];
         $periods = $this->getAcademicPeriodByStartDate($start_date);
         if (!$periods) {
@@ -549,7 +641,7 @@ class ImportStudentAdmissionTable extends AppTable
 
     }
 
-    public function onImportModelSpecificValidation(Event $event, $references, ArrayObject $tempRow, ArrayObject $originalRow, ArrayObject $rowInvalidCodeCols)
+    public function onImportModelSpecificValidation(EventInterface $event, $references, ArrayObject $tempRow, ArrayObject $originalRow, ArrayObject $rowInvalidCodeCols)
     {
 
         $institution_id = $this->checkInstitution($tempRow, $rowInvalidCodeCols);
@@ -565,8 +657,11 @@ class ImportStudentAdmissionTable extends AppTable
         }
         $tempRow['student_name'] = $tempRow['student_id'];
 
-        $timeZone = $this->getTimeZone();
-        $dateTimeZone = new \DateTimeZone($timeZone);
+        try { // POCOR-9313 start
+            $dateTimeZone = new \DateTimeZone($this->getTimeZone());
+        } catch (\Exception $e) {
+            $dateTimeZone = new \DateTimeZone('GMT');
+        } // POCOR-9313 end
         $start_date = $this->checkStartDate($tempRow, $rowInvalidCodeCols, $dateTimeZone);
         if (!$start_date) {
             return false;
@@ -643,7 +738,7 @@ class ImportStudentAdmissionTable extends AppTable
                                     $selectedClassIdFound = true;
 
                                     //check class grade against selected grade
-                                    $InstitutionClasses = TableRegistry::get('Institution.InstitutionClasses');
+                                    $InstitutionClasses = TableRegistry::getTableLocator()->get('Institution.InstitutionClasses');
                                     $classGrade = $InstitutionClasses->getClassGradeOptions($id);
 
                                     if (!in_array($tempRow['education_grade_id'], $classGrade)) { //if selected grade cant be found on class grade
@@ -651,7 +746,7 @@ class ImportStudentAdmissionTable extends AppTable
                                         return false;
                                     } else {
                                         //checking class capacity if student imported straight to the class.
-                                        $InstitutionClassStudents = TableRegistry::get('Institution.InstitutionClassStudents');
+                                        $InstitutionClassStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionClassStudents');
                                         $countStudent = $InstitutionClassStudents->getStudentCountByClass($id);
                                         $classCapacity = $InstitutionClasses->get($id)->capacity;
 
@@ -723,10 +818,10 @@ class ImportStudentAdmissionTable extends AppTable
         }
     }
 
-    public function onImportSetModelPassedRecord(Event $event, Entity $clonedEntity, $columns, ArrayObject $tempPassedRecord, ArrayObject $originalRow)
+    public function onImportSetModelPassedRecord(EventInterface $event, Entity $clonedEntity, $columns, ArrayObject $tempPassedRecord, ArrayObject $originalRow)
     {
         //POCOR-6995 Start
-        $institutionClass = TableRegistry::get('Institution.InstitutionClasses');
+        $institutionClass = TableRegistry::getTableLocator()->get('Institution.InstitutionClasses');
         /*$classIds = [];
         foreach($clonedEntity->institution_class_id as $keys=>$val){
             print_r($val);die;
@@ -814,15 +909,7 @@ class ImportStudentAdmissionTable extends AppTable
                 }
             }
 
-            $body = array();
-            $body = [
-                'institutions_classes' => !empty($dataVal) ? $dataVal : NULL,
-            ];
-
-            //print_r($body);die;
-            $Webhooks = TableRegistry::get('Webhook.Webhooks');
-            $Webhooks->triggerShell('class_update', ['username' => ''], $body);
-            // end POCOR-6995
+            // POCOR-9403 webhook call moved to institutionclass
         }
 
         $flipped = array_flip($columns);
@@ -843,7 +930,7 @@ class ImportStudentAdmissionTable extends AppTable
         return $timeZone;
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize = true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize = true)
     {
         switch ($field) {
             case 'feature':
@@ -857,5 +944,47 @@ class ImportStudentAdmissionTable extends AppTable
         }
     }
 
+    //POCOR-9404
+    public function onImportPopulateIdentityTypesData(EventInterface $event, $lookupPlugin, $lookupModel, $lookupColumn,$translatedCol,ArrayObject $data,$columnOrder) {
+        try {
+            $lookedUpTable = TableRegistry::getTableLocator()->get($lookupPlugin . '.' . $lookupModel);
+            $modelData = $this->populateIdentityTypesData();
 
+            // Get Excel labels (for headers)
+            $translatedReadableCol = $this->getExcelLabel($lookedUpTable, 'name');
+            $idLabel = $this->getExcelLabel($lookedUpTable, 'id');
+
+            $sheetName = $this->getExcelLabel('Imports', $lookupModel);
+            $data[$columnOrder]['sheetName'] = $sheetName;
+            $data[$columnOrder]['lookupColumn'] = 2;
+            // Add header row
+            $data[$columnOrder]['data'][] = [
+                $translatedReadableCol,
+                $idLabel,
+            ];
+            if (!empty($modelData)) {
+                foreach ($modelData as $modelName => $identityList) {
+                    if (!empty($identityList)) {
+                        foreach ($identityList as $id => $name) {
+                            $data[$columnOrder]['data'][] = [
+                                $name,
+                                $id,
+                            ];
+                        }
+                    }
+                }
+            }
+        } catch (\Exception $e) {
+            $this->log($e->getMessage(), 'error');
+        }
+    }
+
+    //POCOR-9404
+    private function populateIdentityTypesData()
+    {
+        $identityTypes = $this->IdentityTypes ;
+        $modelData = [];
+        $modelData[$identityTypes->getAlias()] = $identityTypes->find('list')->toArray();
+        return $modelData;
+    }
 }

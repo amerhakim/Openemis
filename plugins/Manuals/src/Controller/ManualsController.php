@@ -3,7 +3,7 @@ namespace Manuals\Controller;
 
 use ArrayObject;
 use App\Controller\AppController;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\ORM\Query;
 use Cake\ORM\Table;
 use Cake\ORM\TableRegistry;
@@ -54,7 +54,7 @@ class ManualsController extends AppController
     }
 
 
-    public function beforeFilter(Event|\Cake\Event\EventInterface $event) {
+    public function beforeFilter(EventInterface $event) {
         parent::beforeFilter($event);
         $selectedAction = $this->request->getParam('action');
         if ($selectedAction == 'Institutions') {
@@ -103,7 +103,7 @@ class ManualsController extends AppController
         $this->set('selectedAction', $setupTab);
     }
 
-    public function onInitialize(Event $event, Table $model, ArrayObject $extra)
+    public function onInitialize(EventInterface $event, Table $model, ArrayObject $extra)
     {
 
         if ($model->getAlias() == 'Institutions') {

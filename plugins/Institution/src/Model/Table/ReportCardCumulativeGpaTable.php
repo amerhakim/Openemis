@@ -10,7 +10,7 @@ use Cake\ORM\Query;
 use Cake\ORM\Entity;
 use Cake\ORM\TableRegistry;
 use Cake\ORM\ResultSet;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\I18n\Time;
 use Cake\I18n\Date;
 use Cake\Log\Log;
@@ -19,6 +19,7 @@ use App\Model\Table\ControllerActionTable;
 use Cake\Http\Session; // POCOR-9162
 use Cake\I18n\FrozenTime; // POCOR-9162
 use Cake\ORM\Table; // POCOR-9162
+use Cake\I18n\FrozenDate; //POCOR-9545
 use Cake\Utility\Inflector; // POCOR-9162
 
 // POCOR-9162
@@ -49,6 +50,7 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
         $this->toggle('remove', false);
         $this->ReportCards = self::getDynamicTableInstance('ReportCard.ReportCards');
         $this->ReportCardProcesses = self::getDynamicTableInstance('ReportCard.ReportCardProcesses');
+        $this->addBehavior('User.AdvancedNameSearch');
         $this->addBehavior('Institution.InstitutionTab', [
             'appliedAction' => ['ReportCardCumulativeGpa' =>['id','student_id','academic_period_id','education_grade_id','institution_class_id']
             ]
@@ -64,7 +66,7 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
         return $events;
     }
 
-    public function onUpdateActionButtons(Event $event, Entity $entity, array $buttons)
+    public function onUpdateActionButtons(EventInterface $event, Entity $entity, array $buttons)
     {
         $buttons = parent::onUpdateActionButtons($event, $entity, $buttons);
         $educationGradeId = $this->request->getQuery('education_grade_id');
@@ -99,7 +101,7 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
         return $buttons;
     }
 
-    public function indexBeforeAction(Event $event, ArrayObject $extra)
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('openemis_no', ['sort' => ['field' => 'Users.openemis_no']]);
         $this->field('student_name', ['type' => 'integer','sort' => ['field' => 'Users.first_name']]);
@@ -115,7 +117,7 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
     }
 
 
-    public function indexBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function indexBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
 
         $institutionId = $this->getInstitutionID();
@@ -250,7 +252,7 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
 
     }
 
-    public function indexAfterAction(Event $event, Query $query, ResultSet $data, ArrayObject $extra)
+    public function indexAfterAction(EventInterface $event, Query $query, ResultSet $data, ArrayObject $extra)
     {
         $educationGradeId = $this->request->getQuery('education_grade_id');
         $classId = $this->request->getQuery('class_id');
@@ -437,13 +439,13 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
         }
     }
 
-    public function getSearchableFields(Event $event, ArrayObject $searchableFields)
+    public function getSearchableFields(EventInterface $event, ArrayObject $searchableFields)
     {
         $searchableFields[] = 'student_id';
         $searchableFields[] = 'openemis_no';
     }
 
-    public function viewBeforeAction(Event $event, ArrayObject $extra)
+    public function viewBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('academic_period_id');
         //$this->field('institution_class_id', ['visible' => true]);
@@ -456,7 +458,7 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
         $this->setFieldOrder(['academic_period_id', 'institution_class', 'openemis_no', 'student_name', 'cumulative_gpa']);
     }
 
-    public function onGetOpenemisNo(Event $event, Entity $entity)
+    public function onGetOpenemisNo(EventInterface $event, Entity $entity)
     {
 
         $value = '';
@@ -466,7 +468,7 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
         return $value;
     }
 
-    public function generate(Event $event, ArrayObject $extra)
+    public function generate(EventInterface $event, ArrayObject $extra)
     {
         $params = $this->getQueryString();
 //        Log::debug(print_r([$params['student_id'],
@@ -488,7 +490,7 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
         return $this->controller->redirect($this->url('index'));
     }
 
-    public function generateAll(Event $event, ArrayObject $extra)
+    public function generateAll(EventInterface $event, ArrayObject $extra)
     {
 
         $params = $this->getQueryString();
@@ -1017,8 +1019,140 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
 
     }
 
+    public static function addGpaReportCards(
+    $checkgpaStudent, // POCOR-9162
+    $selectedAcademicPeriodId,
+    $institutionId,
+    $educationGradeId,
+    $reportStartDate = null,
+    $reportEndDate = null
+): array {
+
+    // ---- keep original parameter mapping ----
+    $studentId        = $checkgpaStudent;
+    $academicPeriodId = $selectedAcademicPeriodId;
+
+    /**
+     * 1. Fetch student enrollment (required anchor)
+     */
+    $institutionStudents = self::getDynamicTableInstance('Institution.InstitutionStudents');
+    $enrollment = $institutionStudents->find()
+        ->where([
+            $institutionStudents->aliasField('student_id')        => $studentId,
+            $institutionStudents->aliasField('institution_id')    => $institutionId,
+            $institutionStudents->aliasField('academic_period_id')=> $academicPeriodId,
+            $institutionStudents->aliasField('education_grade_id')=> $educationGradeId,
+        ])
+        ->first();
+
+    if (!$enrollment) {
+        return [];
+    }
+
+    /**
+     * 2. Fetch GPA terms overlapping enrollment
+     */
+    $gpaGrades = self::getDynamicTableInstance('Gpa.GpaSystem');
+
+    $gpaResults = $gpaGrades->find()
+        ->select(['id', 'start_date', 'end_date'])
+        ->where([
+            $gpaGrades->aliasField('academic_period_id') => $academicPeriodId,
+            $gpaGrades->aliasField('education_grade_id') => $educationGradeId,
+
+            // Enrollment overlap logic
+            $gpaGrades->aliasField('start_date <=') => $enrollment->end_date,
+            $gpaGrades->aliasField('end_date >=')   => $enrollment->start_date,
+            $gpaGrades->aliasField('end_date <=')   => $enrollment->end_date,
+        ])
+        ->orderAsc($gpaGrades->aliasField('start_date'))
+        ->toArray();
+
+    if (empty($gpaResults)) {
+        return [];
+    }
+
+    /**
+     * 3. Keep ONLY earliest GPA term
+     *    (prevents future GPA & cumulative GPA generation)
+     */
+    $firstTermStart = $gpaResults[0]->start_date;
+    $today = FrozenDate::today();
+    $gpaIds = [];
+
+    // foreach ($gpaResults as $gpa) {
+    //     if ($gpa->start_date === $firstTermStart) {
+    //         $gpaIds[] = $gpa->id;
+    //     }
+    // }
+
+    // foreach ($gpaResults as $gpa) {
+    //     // Allow all GPA terms that have already started
+    //     if ($gpa->start_date <= $today) {
+    //         $gpaIds[] = $gpa->id;
+    //     }
+    // }
+
+    foreach ($gpaResults as $gpa) {
+
+        if ($reportStartDate && $reportEndDate) {
+
+            // Report card context → only matching GPA term
+            if (
+                $gpa->start_date <= $reportEndDate &&
+                $gpa->end_date   >= $reportStartDate
+            ) {
+                $gpaIds[] = $gpa->id;
+            }
+
+        } else {
+
+            // Original behaviour (GPA/CGPA processes)
+            if ($gpa->start_date <= FrozenDate::today()) {
+                $gpaIds[] = $gpa->id;
+            }
+        }
+    }
+    $gpaIds = array_values(array_unique($gpaIds));
+
+    if (empty($gpaIds)) {
+        return [];
+    }
+
+    /**
+     * 4. Phase 1 — ensure individual GPA exists
+     */
+    $results = [];
+
+    foreach ($gpaIds as $gpaId) {
+        $results[] = ReportCardGpaTable::insertGpaPerStudentPerGpa(
+            $institutionId,
+            $studentId,
+            $academicPeriodId,
+            $educationGradeId,
+            $gpaId
+        );
+    }
+
+    /**
+     * 5. Phase 2 — calculate cumulative GPA
+     */
+    foreach ($gpaIds as $gpaId) {
+        $results[] = self::insertCumulativeGpaPerStudentPerGpa(
+            $institutionId,
+            $studentId,
+            $academicPeriodId,
+            $educationGradeId,
+            $gpaId
+        );
+    }
+
+    return $results;
+}
+
+
     //New add Cumulative GPA for student with $educationGradeId -- POCOR-8962
-    public static function addGpaReportCards($checkgpaStudent, // POCOR-9162
+    public static function addGpaReportCardsOriginal($checkgpaStudent, // POCOR-9162
                                              $selectedAcademicPeriodId,
                                              $institutionId,
                                              $educationGradeId): array
@@ -1731,6 +1865,284 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
      * @param int $educationGradeGpaId
      * @return float GPA value (0.00 if no result)
      */
+    //POCOR-9226 -- Removed the institution_id conditions from query for CGPA calculations.
+    //Backed up to POCOR-9511 to update the cumulative gpa calculation.
+    private static function getCumulativeGpaForStudentGpaBkp(
+        int $institutionId,
+        int $studentId,
+        int $academicPeriodId,
+        int $educationGradeId,
+        int $educationGradeGpaId
+    ): float {
+        $connection = ConnectionManager::get('default');
+
+        $sql = "
+        SELECT IFNULL(cum_gpa.cum_gpa_per_student, 0.00) cum_gpa
+        FROM
+        (
+            SELECT institution_students.student_id
+                ,institution_students.institution_id
+                ,institution_students.education_grade_id
+                ,institution_students.academic_period_id
+            FROM institution_students
+            INNER JOIN academic_periods
+            ON academic_periods.id = institution_students.academic_period_id
+            WHERE institution_students.academic_period_id = $academicPeriodId
+            AND institution_students.student_id = $studentId
+            AND institution_students.institution_id = $institutionId
+            AND IF((CURRENT_DATE >= academic_periods.start_date AND
+            CURRENT_DATE <= academic_periods.end_date),
+            institution_students.student_status_id = 1,
+            institution_students.student_status_id IN (1, 7, 6, 8))
+        ) main_q
+        INNER JOIN
+        (
+            SELECT  subq.academic_period_id
+                ,subq.education_grade_id
+                ,subq.assessment_period_start_date
+                ,subq.assessment_period_end_date
+                ,subq.institution_id
+                ,education_grades_gpa.id education_grades_gpa_id
+                ,subq.student_id
+                ,ROUND(AVG(IFNULL(gpa_grading_options.point, 0)), 2) gpa_per_student
+            FROM
+            (
+                SELECT  institution_subject_students.academic_period_id
+                    ,institution_subject_students.institution_id
+                    ,institution_subject_students.education_grade_id
+                    ,institution_subject_students.education_subject_id
+                    ,institution_subject_students.student_id
+                    ,term_info.academic_term
+                    ,term_info.assessment_period_start_date
+                    ,term_info.assessment_period_end_date
+                    ,IFNULL(subq2.total_mark,0) total_mark
+                FROM institution_subject_students
+                INNER JOIN
+                (
+                    SELECT  assessments.academic_period_id
+                        ,assessments.education_grade_id
+                        ,IFNULL(assessment_periods.academic_term, 1) academic_term
+                        ,MIN(assessment_periods.start_date) assessment_period_start_date
+                        ,MAX(assessment_periods.end_date) assessment_period_end_date
+                    FROM assessment_periods
+                    INNER JOIN assessments
+                    ON assessments.id = assessment_periods.assessment_id
+                    WHERE assessments.academic_period_id = $academicPeriodId
+                    GROUP BY  assessments.academic_period_id
+                            ,assessments.education_grade_id
+                            ,IFNULL(assessment_periods.academic_term, 1)
+                ) term_info
+                ON term_info.academic_period_id = institution_subject_students.academic_period_id
+                AND term_info.education_grade_id = institution_subject_students.education_grade_id
+                LEFT JOIN
+                (
+                    SELECT  assessment_item_results.academic_period_id
+                        ,assessment_item_results.institution_id
+                        ,assessment_item_results.education_grade_id
+                        ,assessment_item_results.education_subject_id
+                        ,assessment_item_results.student_id
+                        ,IFNULL(assessment_periods.academic_term, 1) AS academic_term
+                        ,IFNULL( ROUND( SUM(assessment_item_results.marks * assessment_periods.weight) / SUM(assessment_periods.weight),2 ),'' ) AS total_mark
+                    FROM assessment_item_results
+                    INNER JOIN
+                    (
+                        SELECT  assessment_item_results.academic_period_id
+                            ,assessment_item_results.institution_id
+                            ,assessment_item_results.education_grade_id
+                            ,assessment_item_results.student_id
+                            ,assessment_item_results.assessment_id
+                            ,assessment_item_results.education_subject_id
+                            ,assessment_item_results.assessment_period_id
+                            ,MAX(assessment_item_results.created) latest_created
+                        FROM assessment_item_results
+                        WHERE assessment_item_results.academic_period_id = $academicPeriodId
+                        AND assessment_item_results.student_id = $studentId
+                        GROUP BY  assessment_item_results.academic_period_id
+                                ,assessment_item_results.education_grade_id
+                                ,assessment_item_results.student_id
+                                ,assessment_item_results.assessment_id
+                                ,assessment_item_results.education_subject_id
+                                ,assessment_item_results.assessment_period_id
+                    ) latest_grades
+                    ON latest_grades.academic_period_id = assessment_item_results.academic_period_id
+                    AND latest_grades.education_grade_id = assessment_item_results.education_grade_id
+                    AND latest_grades.student_id = assessment_item_results.student_id
+                    AND latest_grades.assessment_id = assessment_item_results.assessment_id
+                    AND latest_grades.education_subject_id = assessment_item_results.education_subject_id
+                    AND latest_grades.assessment_period_id = assessment_item_results.assessment_period_id
+                    AND latest_grades.latest_created = assessment_item_results.created
+                    INNER JOIN assessment_periods
+                    ON assessment_periods.id = assessment_item_results.assessment_period_id
+                    INNER JOIN education_subjects
+                    ON education_subjects.id = assessment_item_results.education_subject_id
+                    LEFT JOIN
+                    (
+                        SELECT assessment_item_student_exemptions.assessment_id
+                            ,assessment_item_student_exemptions.education_subject_id
+                            ,assessment_item_student_exemptions.student_id
+                            ,assessment_item_student_exemptions.institution_class_id
+                            ,assessment_item_student_exemptions.education_grade_id
+                            ,assessment_item_student_exemptions.assessment_period_id
+                        FROM assessment_item_student_exemptions
+                        INNER JOIN assessments
+                        ON assessments.id = assessment_item_student_exemptions.assessment_id
+                        WHERE assessments.academic_period_id = $academicPeriodId
+                        AND assessment_item_student_exemptions.student_id = $studentId
+                    ) exemption_details
+                    ON exemption_details.assessment_id = assessment_item_results.assessment_id
+                    AND exemption_details.education_subject_id = assessment_item_results.education_subject_id
+                    AND exemption_details.student_id = assessment_item_results.student_id
+                    AND exemption_details.institution_class_id = assessment_item_results.institution_classes_id
+                    AND exemption_details.education_grade_id = assessment_item_results.education_grade_id
+                    AND exemption_details.assessment_period_id = assessment_item_results.assessment_period_id
+                    WHERE assessment_item_results.academic_period_id = $academicPeriodId
+                    AND assessment_item_results.student_id = $studentId
+                    AND exemption_details.assessment_id IS NULL
+                    GROUP BY  assessment_item_results.academic_period_id
+                            ,assessment_item_results.education_grade_id
+                            ,assessment_item_results.education_subject_id
+                            ,assessment_item_results.student_id
+                            ,assessment_periods.academic_term
+                ) subq2
+                ON subq2.academic_period_id = institution_subject_students.academic_period_id
+                AND subq2.education_grade_id = institution_subject_students.education_grade_id
+                AND subq2.student_id = institution_subject_students.student_id
+                AND subq2.education_subject_id = institution_subject_students.education_subject_id
+                AND subq2.academic_term = term_info.academic_term
+                LEFT JOIN(
+                        SELECT institution_classes.academic_period_id,
+                            institution_classes.institution_id,
+                            assessment_item_student_exemptions.education_grade_id,
+                            assessment_item_student_exemptions.student_id,
+                            assessment_item_student_exemptions.education_subject_id,
+                            assessment_periods.academic_term
+                        FROM
+                            assessment_item_student_exemptions
+                        INNER JOIN assessment_periods ON assessment_periods.id = assessment_item_student_exemptions.assessment_period_id
+                        INNER JOIN institution_classes ON institution_classes.id = assessment_item_student_exemptions.institution_class_id
+                        WHERE
+                            institution_classes.academic_period_id = $academicPeriodId
+                            AND assessment_item_student_exemptions.student_id = $studentId
+                        GROUP BY
+                            assessment_item_student_exemptions.education_subject_id,
+                            assessment_item_student_exemptions.student_id,
+                            assessment_item_student_exemptions.education_grade_id,
+                            assessment_periods.academic_term
+                    ) exemption_info
+                    ON
+                        exemption_info.academic_period_id = institution_subject_students.academic_period_id AND exemption_info.institution_id = institution_subject_students.institution_id AND exemption_info.education_grade_id = institution_subject_students.education_grade_id AND exemption_info.student_id = institution_subject_students.student_id AND exemption_info.education_subject_id = institution_subject_students.education_subject_id AND exemption_info.academic_term = term_info.academic_term
+                WHERE institution_subject_students.academic_period_id = $academicPeriodId
+                AND institution_subject_students.student_id = $studentId
+                AND exemption_info.academic_period_id IS NULL
+                GROUP BY  institution_subject_students.academic_period_id
+                        ,institution_subject_students.education_grade_id
+                        ,institution_subject_students.education_subject_id
+                        ,institution_subject_students.student_id
+                        ,term_info.academic_term
+            ) subq
+            INNER JOIN education_grades_gpa
+            ON subq.assessment_period_end_date BETWEEN education_grades_gpa.start_date AND education_grades_gpa.end_date
+            AND education_grades_gpa.academic_period_id = subq.academic_period_id
+            AND education_grades_gpa.education_grade_id = subq.education_grade_id
+            LEFT JOIN gpa_grading_options
+            ON subq.total_mark >= gpa_grading_options.min
+            AND subq.total_mark <= gpa_grading_options.max
+            AND education_grades_gpa.gpa_grading_type_id = gpa_grading_options.gpa_grading_type_id
+            GROUP BY  subq.academic_period_id
+                    ,subq.institution_id
+                    ,subq.education_grade_id
+                    ,subq.student_id
+        ) ind_gpa
+        ON ind_gpa.student_id = main_q.student_id
+        AND ind_gpa.institution_id = main_q.institution_id
+        AND ind_gpa.academic_period_id = main_q.academic_period_id
+        AND ind_gpa.education_grade_id = main_q.education_grade_id
+        LEFT JOIN
+        (
+            SELECT students_gpa.student_id
+                ,current_academic_period.academic_period_id
+                ,MAX(students_gpa.education_grade_id) education_grade_id
+                ,ROUND(AVG(IFNULL(students_gpa.gpa, 0)), 2) cum_gpa_per_student
+            FROM
+            (
+                SELECT institution_students_gpa.academic_period_id
+                    ,institution_students_gpa.education_grade_id
+                    ,education_grades.code education_grades_code
+                    ,institution_students_gpa.student_id
+                    ,institution_students_gpa.education_grades_gpa_id
+                    ,ROUND(AVG(institution_students_gpa.gpa), 2) gpa
+                FROM institution_students_gpa
+                INNER JOIN education_grades
+                ON education_grades.id = institution_students_gpa.education_grade_id
+                WHERE institution_students_gpa.student_id = $studentId
+                GROUP BY institution_students_gpa.institution_id
+                    ,institution_students_gpa.academic_period_id
+                    ,institution_students_gpa.education_grade_id
+                    ,institution_students_gpa.education_grades_gpa_id
+            ) students_gpa
+            INNER JOIN
+            (
+                SELECT academic_periods.id academic_period_id
+                    ,education_grades.id education_grade_id
+                FROM education_grades
+                INNER JOIN education_programmes
+                ON education_programmes.id = education_grades.education_programme_id
+                INNER JOIN education_cycles
+                ON education_cycles.id = education_programmes.education_cycle_id
+                INNER JOIN education_levels
+                ON education_levels.id = education_cycles.education_level_id
+                INNER JOIN education_systems
+                ON education_systems.id = education_levels.education_system_id
+                INNER JOIN academic_periods
+                ON academic_periods.id = education_systems.academic_period_id
+                WHERE academic_periods.id = $academicPeriodId
+                AND education_grades.id = $educationGradeId
+            ) current_academic_period
+            INNER JOIN
+            (
+                SELECT education_grades_cumulative_gpa.main_education_grade_id
+                    ,education_systems.academic_period_id
+                    ,education_grades.code education_grade_code
+                FROM education_grades_cumulative_gpa
+                INNER JOIN education_grades
+                ON education_grades.id = education_grades_cumulative_gpa.education_grade_id
+                INNER JOIN education_programmes
+                ON education_programmes.id = education_grades.education_programme_id
+                INNER JOIN education_cycles
+                ON education_cycles.id = education_programmes.education_cycle_id
+                INNER JOIN education_levels
+                ON education_levels.id = education_cycles.education_level_id
+                INNER JOIN education_systems
+                ON education_systems.id = education_levels.education_system_id
+                WHERE education_systems.academic_period_id = $academicPeriodId
+            ) last_year_grades
+            ON last_year_grades.academic_period_id = current_academic_period.academic_period_id
+            AND last_year_grades.main_education_grade_id = current_academic_period.education_grade_id
+            AND last_year_grades.education_grade_code = students_gpa.education_grades_code
+            GROUP BY students_gpa.student_id
+                ,current_academic_period.academic_period_id
+        ) cum_gpa
+        ON cum_gpa.academic_period_id = main_q.academic_period_id
+        AND cum_gpa.education_grade_id = main_q.education_grade_id
+        AND cum_gpa.student_id = main_q.student_id
+        LEFT JOIN institution_students_gpa
+        ON institution_students_gpa.student_id = main_q.student_id
+        AND institution_students_gpa.institution_id = main_q.institution_id
+        AND institution_students_gpa.academic_period_id = main_q.academic_period_id
+        AND institution_students_gpa.education_grade_id = main_q.education_grade_id
+        AND institution_students_gpa.education_grades_gpa_id = ind_gpa.education_grades_gpa_id
+        GROUP BY main_q.student_id
+            ,main_q.institution_id
+            ,main_q.academic_period_id
+            ,main_q.education_grade_id
+            ,ind_gpa.education_grades_gpa_id;
+        ";
+
+        $result = $connection->execute($sql)->fetch('assoc');
+        return $result['cum_gpa'] ?? 0.00;
+    }
+
+
     private static function getCumulativeGpaForStudentGpa(
         int $institutionId,
         int $studentId,
@@ -1886,7 +2298,6 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
                         INNER JOIN institution_classes ON institution_classes.id = assessment_item_student_exemptions.institution_class_id
                         WHERE
                             institution_classes.academic_period_id = $academicPeriodId
-                            AND institution_classes.institution_id = $institutionId
                             AND assessment_item_student_exemptions.student_id = $studentId
                         GROUP BY
                             assessment_item_student_exemptions.education_subject_id,
@@ -1898,7 +2309,6 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
                         exemption_info.academic_period_id = institution_subject_students.academic_period_id AND exemption_info.institution_id = institution_subject_students.institution_id AND exemption_info.education_grade_id = institution_subject_students.education_grade_id AND exemption_info.student_id = institution_subject_students.student_id AND exemption_info.education_subject_id = institution_subject_students.education_subject_id AND exemption_info.academic_term = term_info.academic_term
                 WHERE institution_subject_students.academic_period_id = $academicPeriodId
                 AND institution_subject_students.student_id = $studentId
-                AND institution_subject_students.institution_id = $institutionId
                 AND exemption_info.academic_period_id IS NULL
                 GROUP BY  institution_subject_students.academic_period_id
                         ,institution_subject_students.education_grade_id
@@ -1926,14 +2336,12 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
         LEFT JOIN
         (
             SELECT students_gpa.student_id
-                ,students_gpa.institution_id
                 ,current_academic_period.academic_period_id
                 ,MAX(students_gpa.education_grade_id) education_grade_id
                 ,ROUND(AVG(IFNULL(students_gpa.gpa, 0)), 2) cum_gpa_per_student
             FROM
             (
-                SELECT institution_students_gpa.institution_id
-                    ,institution_students_gpa.academic_period_id
+                SELECT institution_students_gpa.academic_period_id
                     ,institution_students_gpa.education_grade_id
                     ,education_grades.code education_grades_code
                     ,institution_students_gpa.student_id
@@ -1941,8 +2349,12 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
                     ,ROUND(AVG(institution_students_gpa.gpa), 2) gpa
                 FROM institution_students_gpa
                 INNER JOIN education_grades
-                ON education_grades.id = institution_students_gpa.education_grade_id
+                    ON education_grades.id = institution_students_gpa.education_grade_id
+                INNER JOIN education_grades_gpa egpa
+                    ON egpa.id = institution_students_gpa.education_grades_gpa_id
                 WHERE institution_students_gpa.student_id = $studentId
+                AND institution_students_gpa.institution_id = $institutionId
+                AND egpa.start_date <= CURRENT_DATE
                 GROUP BY institution_students_gpa.institution_id
                     ,institution_students_gpa.academic_period_id
                     ,institution_students_gpa.education_grade_id
@@ -1988,12 +2400,10 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
             AND last_year_grades.main_education_grade_id = current_academic_period.education_grade_id
             AND last_year_grades.education_grade_code = students_gpa.education_grades_code
             GROUP BY students_gpa.student_id
-                ,students_gpa.institution_id
                 ,current_academic_period.academic_period_id
         ) cum_gpa
         ON cum_gpa.academic_period_id = main_q.academic_period_id
         AND cum_gpa.education_grade_id = main_q.education_grade_id
-        AND cum_gpa.institution_id = main_q.institution_id
         AND cum_gpa.student_id = main_q.student_id
         LEFT JOIN institution_students_gpa
         ON institution_students_gpa.student_id = main_q.student_id
@@ -2008,18 +2418,10 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
             ,ind_gpa.education_grades_gpa_id;
         ";
 
-
         $result = $connection->execute($sql)->fetch('assoc');
-//        Log::debug('GPA SQL: ' . $sql);
-//        Log::debug('GPA Result: ' . print_r($result,true));
-//        Log::debug('GPA: ' . $result['gpa'] ?? 0.00);
-//        Log::debug('GPA ID: ' . $educationGradeGpaId);
-//        Log::debug('Student ID: ' . $studentId);
-//        Log::debug('Institution ID: ' . $institutionId);
-//        Log::debug('Academic Period ID: ' . $academicPeriodId);
-//        Log::debug('Education Grade ID: ' . $educationGradeId);
         return $result['cum_gpa'] ?? 0.00;
     }
+
     /**
      * @param array $buttons
      * @param $params
@@ -2028,7 +2430,10 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
     private function addGenerateButton(array $buttons, $params)
     {
         $params['institution_id'] = $this->getInstitutionID();
-        $indexAttr = ['role' => 'menuitem', 'tabindex' => '-1', 'escape' => false];
+        $indexAttr = ['role' => 'menuitem', 'tabindex' => '-1', 'escape' => false,
+            'target' => '_blank'];
+        $generateAttr = ['role' => 'menuitem', 'tabindex' => '-1', 'escape' => false];
+
         $educationGradeId = $this->request->getQuery('education_grade_id');
         $isAdmin = $this->AccessControl->isAdmin();
         if (!$isAdmin) {
@@ -2075,7 +2480,7 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
             if ($canGenerateAnyDate) {
                 $buttons['generate'] = [
                     'label' => '<i class="fa fa-refresh"></i>' . __('Generate'),
-                    'attr' => $indexAttr,
+                    'attr' => $generateAttr,
                     'url' => $generateUrl,
                 ];
             }
@@ -2115,14 +2520,14 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
                         && ($date >= $generateStartDate && $date <= $generateEndDate)) {
                         $buttons['generate'] = [
                             'label' => '<i class="fa fa-refresh"></i>' . __('Generate'),
-                            'attr' => $indexAttr,
+                            'attr' => $generateAttr,
                             'url' => $generateUrl
                         ];
                     } else {
-                        $indexAttr['title'] = $this->getMessage('ReportCardStatuses.date_closed');
+                        $generateAttr['title'] = $this->getMessage('ReportCardStatuses.date_closed');
                         $buttons['generate'] = [
                             'label' => '<i class="fa fa-refresh"></i>' . __('Generate'),
-                            'attr' => $indexAttr,
+                            'attr' => $generateAttr,
                             'url' => 'javascript:void(0)'
                         ];
                     }
@@ -2132,12 +2537,12 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
         return $buttons;
     }
 
-    public function afterAction(Event $event, ArrayObject $extra)
+    public function afterAction(EventInterface $event, ArrayObject $extra)
     {
         $this->controller->getInstitutionGpaTab();
     }
 
-    public function onGetCumulativeGpa(Event $event, Entity $entity)
+    public function onGetCumulativeGpa(EventInterface $event, Entity $entity)
     {
         $findCumulativeGpa =  '';
         $studentsGpa = self::getDynamicTableInstance('Institution.InstitutionStudentsGpa');
@@ -2150,7 +2555,7 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
     }
         return $findCumulativeGpa;
     }
-    public function onGetCreated(Event $event, Entity $entity)
+    public function onGetCreated(EventInterface $event, Entity $entity)
     {
         if($this->action == 'index' && !empty($entity->cumulative_gpa)){
             $studentsGpa = self::getDynamicTableInstance('Institution.InstitutionStudentsGpa');
@@ -2171,7 +2576,7 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
         }
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize = true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize = true)
     {
         if ($field == 'cumulative_gpa') {
             return 'Cumulative GPA';
@@ -2183,12 +2588,12 @@ class ReportCardCumulativeGpaTable extends ControllerActionTable
 
     }
 
-    public function onGetStudentName(Event $event, Entity $entity)
+    public function onGetStudentName(EventInterface $event, Entity $entity)
     {
         return $entity->user->name;
     }
 
-    public function onGetInstitutionClass(Event $event, Entity $entity)
+    public function onGetInstitutionClass(EventInterface $event, Entity $entity)
     {
         $InstitutionClasses = self::getDynamicTableInstance('Institution.InstitutionClasses');
         $getName = $InstitutionClasses->find()

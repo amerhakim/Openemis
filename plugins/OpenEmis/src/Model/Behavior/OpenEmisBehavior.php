@@ -6,7 +6,8 @@ use Cake\ORM\Behavior;
 use Cake\ORM\Entity;
 use Cake\ORM\Query;
 use Cake\ORM\ResultSet;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
+use Cake\Log\Log;
 
 class OpenEmisBehavior extends Behavior
 {
@@ -30,7 +31,7 @@ class OpenEmisBehavior extends Behavior
         return $events;
     }
 
-    public function beforeAction(Event $event, ArrayObject $extra = null)
+    public function beforeAction(EventInterface $event, ArrayObject $extra = null)
     {
         $extra = $extra ?? new ArrayObject(); //POCOR-8486
         $action = $this->_table->action;
@@ -61,7 +62,7 @@ class OpenEmisBehavior extends Behavior
         $this->initializeButtons($extra);
     }
 
-    public function afterAction(Event $event, ArrayObject $extra)
+    public function afterAction(EventInterface $event, ArrayObject $extra)
     {
         $model = $this->_table;
         if ($model->action == 'index' || $model->action == 'view') {
@@ -130,6 +131,7 @@ class OpenEmisBehavior extends Behavior
         }
 
         if ($extra->offsetExists('indexButtons')) {
+            //Log::debug('[TEMP-LOG] OpenEmisBehavior indexAfterAction: setting indexButtons with count = ' . $extra['indexButtons']->count() . ', keys: ' . implode(', ', array_keys($extra['indexButtons']->getArrayCopy())));
             $model->controller->set('indexButtons', $extra['indexButtons']);
         }
         if (isset($extra['toolbarButtons']['back'])) {
@@ -203,22 +205,28 @@ class OpenEmisBehavior extends Behavior
         }
     }
 
-    public function indexAfterAction(Event $event, Query|ResultSet $query = null, $resultSet = null, ArrayObject $extra =null)
+    public function indexAfterAction(EventInterface $event, Query|ResultSet $query = null, $resultSet = null, ArrayObject $extra =null)
     {
+        //Log::debug('[TEMP-LOG] OpenEmisBehavior indexAfterAction START');
+        if (isset($extra['indexButtons'])) {
+            //Log::debug('[TEMP-LOG] OpenEmisBehavior indexAfterAction: indexButtons count = ' . $extra['indexButtons']->count() . ', keys: ' . implode(', ', array_keys($extra['indexButtons']->getArrayCopy())));
+        }
         if ($resultSet == null || count($resultSet) == 0) {
             //$this->_table->Alert->info('general.noData'); //POCOR-8486
         }
         $extra['config']['form'] = ['class' => ''];
+
+        //Log::debug('[TEMP-LOG] OpenEmisBehavior indexAfterAction END');
     }
 
-    public function viewAfterAction(Event $event, Entity|bool $entity, ArrayObject $extra)
+    public function viewAfterAction(EventInterface $event, Entity|bool $entity, ArrayObject $extra)
     {
         if (!$entity) {
             $this->_table->Alert->warning('general.notExists');
         }
     }
 
-    public function addAfterSave(Event $event, Entity $entity, ArrayObject $data, ArrayObject $extra)
+    public function addAfterSave(EventInterface $event, Entity $entity, ArrayObject $data, ArrayObject $extra)
     {
         $model = $this->_table;
         $errors = $entity->getErrors();
@@ -229,7 +237,7 @@ class OpenEmisBehavior extends Behavior
         }
     }
 
-    public function editAfterSave(Event $event, Entity $entity, ArrayObject $data, ArrayObject $options, ArrayObject $extra)
+    public function editAfterSave(EventInterface $event, Entity $entity, ArrayObject $data, ArrayObject $options, ArrayObject $extra)
     {
         $model = $this->_table;
         $errors = $entity->getErrors();
@@ -240,14 +248,14 @@ class OpenEmisBehavior extends Behavior
         }
     }
 
-    public function editAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function editAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         if (!$entity) {
             $this->_table->Alert->warning('general.notExists');
         }
     }
 
-    public function deleteAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function deleteAfterAction(EventInterface $event, ?Entity $entity, ArrayObject $extra) //POCOR-9257: nullable entity for cascade delete with no ID
     {
         $model = $this->_table;
         if ($model->request->is('delete') || $extra['forceDeleteRecord']) {
@@ -267,7 +275,7 @@ class OpenEmisBehavior extends Behavior
         }
     }
 
-    public function transferAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function transferAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         $model = $this->_table;
         if ($model->request->is('delete')) {

@@ -10,13 +10,15 @@ use Cake\ORM\Query;
 use Cake\ORM\Entity;
 use Cake\ORM\TableRegistry;
 use Cake\Validation\Validator;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Utility\Text;
 use Cake\Core\Configure;
 use Cake\Log\Log;
 use Archive\Model\Table\DataManagementConnectionsTable as ArchiveConnections;
 use Cake\ORM\Table; //POCOR-8224
 use Cake\Utility\Inflector; //POCOR-8224
+use Cake\Http\Session;
+use Cake\Http\ServerRequest;
 
 class AssessmentItemResultsTable extends AppTable
 {
@@ -69,7 +71,7 @@ class AssessmentItemResultsTable extends AppTable
     //     return $events;
     // }
 
-    public function beforeSave(Event $event, Entity $entity, ArrayObject $options)
+    public function beforeSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         //POCOR-6824 start
         $institutionId = $entity->institution_id;
@@ -103,7 +105,7 @@ class AssessmentItemResultsTable extends AppTable
                 return false;
             } else {
                 if ($entity->isNew()) {
-                    //POCOR-7536-KHINDOL
+                    //POCOR-7536-KH
                     //AS the ID is not the KEY do shadow save and delete new entity
                     $assessmentItemResults = self::getDynamicTableInstance('Assessment.AssessmentItemResults'); //POCOR-8224
                     $previousAssessment = $assessmentItemResults->find()
@@ -116,7 +118,7 @@ class AssessmentItemResultsTable extends AppTable
                             $assessmentItemResults->aliasField('education_subject_id') => $entity->education_subject_id,
                             $assessmentItemResults->aliasField('institution_classes_id') => $entity->institution_classes_id,//POCOR-9184
                         ])
-                        ->order([ //POCOR-7580-KHINDOL
+                        ->order([ //POCOR-7580-KH
                             $assessmentItemResults->aliasField('created') => 'DESC',
                             $assessmentItemResults->aliasField('modified') => 'DESC',
                         ])
@@ -143,14 +145,10 @@ class AssessmentItemResultsTable extends AppTable
                                 $assessmentItemResults->aliasField('id') => $id,
                             ])
                             ->first();
-                        //POCOR-7536-KHINDOL
+                        //POCOR-7536-KH
                         $this->getAssessmentGrading($previousAssessment);
-//                        $this->log('saved_old_entity', 'debug');
-//                        $this->log($entity, 'debug');
                         $event->stopPropagation();
                     } else {
-//                        $this->log('created_new_entity', 'debug');
-//                        $this->log($entity, 'debug');
                         $entity->id = Text::uuid();
                     }
                 }
@@ -160,7 +158,7 @@ class AssessmentItemResultsTable extends AppTable
         }
     }
 
-    public function afterSave(Event $event, Entity $entity, ArrayObject $options)
+    public function afterSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         // delete record if user removes the mark or grading
         $marks = $entity->marks;
@@ -298,15 +296,13 @@ class AssessmentItemResultsTable extends AppTable
             ])
             ->where([
                 $this->aliasField('academic_period_id') => $academicPeriodId,
-                $this->aliasField('assessment_id') => $assessmentId,
-                $this->aliasField('education_subject_id') => $subjectId,
-                $this->aliasField('student_id') => $studentId,
+                $this->aliasField('assessment_id IS') => $assessmentId,
+                $this->aliasField('education_subject_id IS') => $subjectId,
+                $this->aliasField('student_id IS') => $studentId,
             ])
             ->group([$this->aliasField('assessment_period_id')])
             ->disableHydration();
-//        Log::debug($query->sql());
         $results = $query->toArray();
-//        Log::debug('step2');
         // Step 2: Fetch marks for students using getMarksForClass
         if(!empty($classId)){
             //can get institution
@@ -319,30 +315,23 @@ class AssessmentItemResultsTable extends AppTable
             "education_subject_id" => $subjectId,
             "student_id" => $studentId
         ];
-//        Log::debug($options);
         $marks = self::getMarksForClass($options);
-//        Log::debug('step22');
-//        Log::debug($marks);
         // Step 3: Calculate simple marks using getMarksWithSimpleMarks
         if(!is_array($marks)){
             $marks = [];
         }
         $marksWithSimpleMarks = self::getMarksWithSimpleMarks($marks);
-//        Log::debug('step3');
         // Step 4: Group marks per student and subject using getMarksPerStudentPerSubjectArray
         $marksPerStudent = self::getMarksPerStudentPerSubjectArray($marksWithSimpleMarks);
-//        Log::debug('step4');
         // Step 5: Process the results and add marks
         $returnArray = [];
         foreach ($results as $result) {
             $studentId = $result['student_id'];
             $assessmentPeriodId = $result['assessment_period_id'];
             $marks = $marksPerStudent[$studentId][$subjectId][$assessmentPeriodId] ?? [];
-
             // Sum the marks and round
             $totalMarks = array_sum(array_column($marks, 'simple_mark'));
             $result['marks'] = round($totalMarks, 2);
-
             // Structure the return array
             $returnArray[$studentId][$subjectId][$assessmentPeriodId] = [
                 'marks' => $result['marks'],
@@ -350,13 +339,11 @@ class AssessmentItemResultsTable extends AppTable
                 'grade_code' => $result['grade_code']
             ];
         }
-//        Log::debug('step5');
-//        Log::debug($returnArray);
         return $returnArray;
     }
 
     // result criteria for indexes will be hide for now.
-    // public function institutionStudentIndexCalculateIndexValue(Event $event, ArrayObject $params)
+    // public function institutionStudentIndexCalculateIndexValue(EventInterface $event, ArrayObject $params)
     // {
     //     $institutionId = $params['institution_id'];
     //     $studentId = $params['student_id'];
@@ -464,7 +451,11 @@ class AssessmentItemResultsTable extends AppTable
      * @param \Cake\ORM\Entity $entity Entity containing `marks`, `assessment_id`, `assessment_period_id`, and `education_subject_id`
      * @return \Cake\ORM\Entity The updated entity with `assessment_grading_option`, `assessment_grading_option_id`, and `assessment_grading_type` set
      *
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+<<<<<<< HEAD
+     *
+=======
+
+>>>>>>> 30c1e730a8ff7bbb59a0ed44166ad027a97a39da
      */
     public static function evaluateGradingForMarks(Entity $entity): Entity
     {
@@ -695,7 +686,7 @@ class AssessmentItemResultsTable extends AppTable
      * @ticket - POCOR-6912
      * @author Poonam Kharka <poonam.kharka@mail.valuecoders.com>
      */
-    public function beforeFind(Event $event, Query $query, ArrayObject $options, $primary)
+    public function beforeFind(EventInterface $event, Query $query, ArrayObject $options, $primary)
     {
         if (isset($_SERVER['REQUEST_URI']) && !empty($_SERVER['REQUEST_URI'])) {//POCOR-5227 only `if` condition use for this issue, not affected poonam's work on POCOR-6912
             $url = $_SERVER['REQUEST_URI'];
@@ -721,7 +712,7 @@ class AssessmentItemResultsTable extends AppTable
     /**POCOR-6912 ends*/
 
     /*
-     * $assessmentItemResults = Cake\ORM\TableRegistry::get('Assessment.AssessmentItemResults');
+     * $assessmentItemResults = Cake\ORM\TableRegistry::getTableLocator()->get('Assessment.AssessmentItemResults');
      * $options = ["student_id" => 45, "academic_period_id" => 32, "education_grade_id" => 189, "education_subject_id" => 60];
      * $mark = $assessmentItemResults::getLastMark($options);
      */
@@ -895,6 +886,7 @@ class AssessmentItemResultsTable extends AppTable
      * @return |null
      * @throws \Exception
      */
+    
     public static function getLastMark($options): false|array //POCOR-8224
     {
         $id = self::getFromArray($options, 'id');
@@ -910,7 +902,8 @@ class AssessmentItemResultsTable extends AppTable
         $institutionClassesId = self::getClassId($options);
 
         $selectFields = self::buildSelectFields($options);
-        $lastMarkWhere = self::buildWhereClauses([
+        //POCOR-9568
+        $whereConditions = [
             'id' => $id,
             'student_id' => $studentId,
             'academic_period_id' => $academicPeriodId,
@@ -919,95 +912,157 @@ class AssessmentItemResultsTable extends AppTable
             'assessment_id' => $assessmentId,
             'assessment_period_id' => $assessmentPeriodId,
             'assessment_grading_option_id' => $assessmentGradingOptionId,
-            'institution_id' => $institutionId,
-            'institution_classes_id' => $institutionClassesId
-        ]);
+        ];
 
-        $institutionClassStudentsWhere = self::buildInstitutionClassStudentsWhere($academicPeriodId, $educationGradeId, $institutionId, $institutionClassesId);
+        if (!empty($institutionId)) {
+            $whereConditions['institution_id'] = $institutionId;
+        }
 
-        list($tableName, $connectionName) = self::getArchiveTableAndConnection($archive, 'assessment_item_results');
+        $lastMarkWhere = self::buildWhereClauses($whereConditions); //POCOR-9568
+
+        // $institutionClassStudentsWhere = self::buildInstitutionClassStudentsWhere(
+        //     $academicPeriodId,
+        //     $educationGradeId,
+        //     $institutionId,
+        //     $institutionClassesId
+        // );
+
+        list($tableName, $connectionName) = self::getArchiveTableAndConnection(
+            $archive,
+            'assessment_item_results'
+        );
 
         $sql = sprintf(
-            "SELECT %s FROM %s all_results
-        INNER JOIN (
-            SELECT latest_grades.student_id, latest_grades.assessment_id, latest_grades.education_subject_id, latest_grades.assessment_period_id, MAX(latest_grades.created) latest_created
-            FROM %s latest_grades
-            %s
-            GROUP BY latest_grades.student_id, latest_grades.assessment_id, latest_grades.education_subject_id, latest_grades.assessment_period_id
-        ) latest_grades
-        ON latest_grades.student_id = all_results.student_id
-        AND latest_grades.assessment_id = all_results.assessment_id
-        AND latest_grades.education_subject_id = all_results.education_subject_id
-        AND latest_grades.assessment_period_id = all_results.assessment_period_id
-        AND latest_grades.latest_created = all_results.created
-        %s
-        GROUP BY all_results.student_id, all_results.assessment_id, all_results.education_subject_id, all_results.assessment_period_id",
-            $selectFields, $tableName, $tableName, $lastMarkWhere, $institutionClassStudentsWhere
+            "SELECT %s
+            FROM %s all_results
+            INNER JOIN (
+                SELECT
+                    latest_grades.student_id,
+                    latest_grades.assessment_id,
+                    latest_grades.education_subject_id,
+                    latest_grades.assessment_period_id,
+                    latest_grades.institution_id,
+                    MAX(latest_grades.created) latest_created
+                FROM %s latest_grades
+                %s
+                GROUP BY
+                    latest_grades.student_id,
+                    latest_grades.assessment_id,
+                    latest_grades.education_subject_id,
+                    latest_grades.assessment_period_id,
+                    latest_grades.institution_id
+            ) latest_grades
+            ON latest_grades.student_id = all_results.student_id
+            AND latest_grades.assessment_id = all_results.assessment_id
+            AND latest_grades.education_subject_id = all_results.education_subject_id
+            AND latest_grades.assessment_period_id = all_results.assessment_period_id
+            AND latest_grades.institution_id = all_results.institution_id
+            AND latest_grades.latest_created = all_results.created
+           
+            GROUP BY
+                all_results.student_id,
+                all_results.assessment_id,
+                all_results.education_subject_id,
+                all_results.assessment_period_id,
+                all_results.institution_id",
+            $selectFields,
+            $tableName,
+            $tableName,
+            $lastMarkWhere
         );
 
         $connection = ConnectionManager::get($connectionName);
         $marks = $connection->execute($sql)->fetchAll('assoc');
         return $marks ?: [];
-
     }
 
+
     /** //POCOR-8224
+     * // POCOR-7586 refactured to include prev school
      * @param $options
      * @return array
      */
     public static function getLastExemptions($options): array
     {
-        $institution_class_id = self::getFromArray($options, 'institution_class_id'); //568
+        $institution_class_id = self::getFromArray($options, 'institution_class_id');
+        $institution_id = self::getFromArray($options, 'institution_id');
+        $academic_period_id = self::getFromArray($options, 'academic_period_id');
+
         $assessment_id = self::getFromArray($options, 'assessment_id');
-        $education_subject_id = self::getFromArray($options, 'education_subject_id'); //60
+        $education_subject_id = self::getFromArray($options, 'education_subject_id');
         $student_id = self::getFromArray($options, 'student_id');
         $assessment_period_id = self::getFromArray($options, 'assessment_period_id');
 
         $exemptions_table = self::getDynamicTableInstance('assessment_item_student_exemptions');
 
-        // Initialize an empty array for the WHERE conditions
         $where = [];
 
-        // Add conditions only if the corresponding variables are set and greater than zero
         if ($education_subject_id > 0) {
-            $where[] = 'assessment_items.education_subject_id = ' . $education_subject_id;
+            $where[] = 'assessment_items.education_subject_id = ' . (int)$education_subject_id;
         }
 
         if ($assessment_id > 0) {
-            $where[] = 'assessment_items.assessment_id = ' . $assessment_id;
+            $where[] = 'assessment_items.assessment_id = ' . (int)$assessment_id;
         }
 
-        if ($institution_class_id > 0) {
-            $where[] = 'institution_class_students.institution_class_id = ' . $institution_class_id;
+        if ($assessment_period_id > 0) {
+            $where[] = $exemptions_table->aliasField('assessment_period_id') . ' = ' . (int)$assessment_period_id;
         }
+
+        // Get students from current class/institution
+        $studentIds = [];
 
         if ($student_id > 0) {
-            $where[] = 'institution_class_students.student_id = ' . $student_id;
-        }
-        if ($assessment_period_id > 0) {
-            $where[] = $exemptions_table->aliasField('assessment_period_id = ') . $assessment_period_id;
+            $studentIds = [$student_id];
+        } elseif ($institution_class_id > 0 || $institution_id > 0) {
+            $studentIds = self::getStudentIdsByClassOrInstitution($institution_id, $institution_class_id, $academic_period_id);
         }
 
+        if (!empty($studentIds)) {
+            $where[] = $exemptions_table->aliasField('student_id') . ' IN (' . implode(',', array_map('intval', $studentIds)) . ')';
+        } else {
+            return []; // No students to fetch exemptions for
+        }
+
+        // Query without filtering exemptions by class/grade/institution
         $exemptions_array = $exemptions_table->find('all')
             ->select([
                 'student_id' => $exemptions_table->aliasField('student_id'),
                 'education_subject_id' => 'assessment_items.education_subject_id',
                 'assessment_period_id' => $exemptions_table->aliasField('assessment_period_id'),
                 'assessment_id' => $exemptions_table->aliasField('assessment_id'),
-                'type' => $exemptions_table->aliasField('type')//POCOR-9042
+                'type' => $exemptions_table->aliasField('type')
             ])
             ->innerJoin(['assessment_items' => 'assessment_items'],
                 [$exemptions_table->aliasField('assessment_id') . ' = assessment_items.assessment_id AND ' .
                     $exemptions_table->aliasField('education_subject_id') . ' = assessment_items.education_subject_id'])
-            ->innerJoin(['institution_class_students' => 'institution_class_students'],
-                [$exemptions_table->aliasField('student_id') . ' = institution_class_students.student_id AND ' .
-                    $exemptions_table->aliasField('institution_class_id') . ' = institution_class_students.institution_class_id AND ' .
-                    $exemptions_table->aliasField('education_grade_id') . ' = institution_class_students.education_grade_id'])
             ->where($where)
-            ->disableHydration();
-//        Log::debug($exemptions_array->sql());
-        $exemptions_array = $exemptions_array->toArray();
+            ->disableHydration()
+            ->toArray();
+
         return $exemptions_array;
+    }
+
+    // POCOR-7586
+    private static function getStudentIdsByClassOrInstitution($institutionId, $institutionClassId, $academicPeriodId)
+    {
+        $connection = ConnectionManager::get('default');
+        $params = [];
+
+        $where = ['academic_period_id = :period'];
+        $params['period'] = $academicPeriodId;
+
+        if ($institutionClassId > 0) {
+            $where[] = 'institution_class_id = :class';
+            $params['class'] = $institutionClassId;
+        } elseif ($institutionId > 0) {
+            $where[] = 'institution_id = :institution';
+            $params['institution'] = $institutionId;
+        }
+
+        $sql = 'SELECT student_id FROM institution_class_students WHERE ' . implode(' AND ', $where);
+        $rows = $connection->execute($sql, $params)->fetchAll('assoc');
+        return array_column($rows, 'student_id');
     }
 
     /**
@@ -1212,6 +1267,250 @@ class AssessmentItemResultsTable extends AppTable
 
         // Return the table instance
         return $locator->get($tableFullAlias, $options);
+    }
+
+   public function getAssessmentItemResultsReport($academicPeriodId, $assessmentIds = null, $subjectIds = null, $studentIds = null, $classIds = null): array
+    {
+        $SubjectStudents = self::getDynamicTableInstance('institution_subject_students');
+        $ClassStudents = self::getDynamicTableInstance('institution_class_students');
+
+        // Step 1: Fetch raw results with class_id
+        $query = $this->find('all')
+            ->select([
+                'grade_name' => 'AssessmentGradingOptions.name',
+                'grade_code' => 'AssessmentGradingOptions.code',
+                $this->aliasField('student_id'),
+                $this->aliasField('assessment_period_id'),
+                $this->aliasField('academic_period_id'),
+                $this->aliasField('education_subject_id'),
+                $this->aliasField('education_grade_id'),
+                $this->aliasField('assessment_id'),
+                'institution_class_id' => $ClassStudents->aliasField('institution_class_id')
+            ])
+            ->contain(['AssessmentGradingOptions'])
+            ->innerJoin([$SubjectStudents->getAlias() => $SubjectStudents->getTable()], [
+                $SubjectStudents->aliasField('student_id') . ' = ' . $this->aliasField('student_id'),
+                $SubjectStudents->aliasField('institution_id') . ' = ' . $this->aliasField('institution_id'),
+                $SubjectStudents->aliasField('academic_period_id') . ' = ' . $this->aliasField('academic_period_id'),
+                $SubjectStudents->aliasField('education_grade_id') . ' = ' . $this->aliasField('education_grade_id'),
+                $SubjectStudents->aliasField('education_subject_id') . ' = ' . $this->aliasField('education_subject_id')
+            ])
+            ->leftJoin([$ClassStudents->getAlias() => $ClassStudents->getTable()], [
+                $ClassStudents->aliasField('student_id') . ' = ' . $this->aliasField('student_id'),
+                $ClassStudents->aliasField('academic_period_id') . ' = ' . $this->aliasField('academic_period_id') // Ensures same period
+            ])
+            ->where([
+                $this->aliasField('academic_period_id') => $academicPeriodId
+            ])
+            ->disableHydration();
+
+        if (!empty($assessmentIds)) {
+            $query->where([$this->aliasField('assessment_id') . ' IN' => $assessmentIds]);
+        }
+
+        if (!empty($subjectIds)) {
+            $query->where([$this->aliasField('education_subject_id') . ' IN' => $subjectIds]);
+        }
+
+        if (!empty($studentIds)) {
+            $query->where([$this->aliasField('student_id') . ' IN' => $studentIds]);
+        }
+
+        $results = $query->toArray(); //Now we fetch results
+
+        // Step 2: Preload marks per class
+        $marksPerClass = [];
+
+        foreach ($classIds as $classId) {
+            $marks = self::getMarksForClass([
+                "academic_period_id" => $academicPeriodId,
+                "class_id" => $classId
+            ]);
+            if (!is_array($marks)) {
+                $marks = [];
+            }
+
+            $marksWithSimpleMarks = self::getMarksWithSimpleMarks($marks);
+            $marksPerStudent = self::getMarksPerStudentPerSubjectArray($marksWithSimpleMarks);
+            $marksPerClass[$classId] = $marksPerStudent;
+        }
+
+        // Step 3: Process result rows
+        $returnArray = [];
+
+        foreach ($results as $result) {
+            $studentId = $result['student_id'];
+            $subjectId = $result['education_subject_id'];
+            $assessmentPeriodId = $result['assessment_period_id'];
+            $classId = $result['institution_class_id'];
+
+            if (empty($classId)) {
+                continue; // Skip if classId is not present
+            }
+
+            $marks = $marksPerClass[$classId][$studentId][$subjectId][$assessmentPeriodId] ?? [];
+
+            $totalMarks = array_sum(array_column($marks, 'simple_mark'));
+            $result['marks'] = round($totalMarks, 2);
+
+            $returnArray[$studentId][$subjectId][$assessmentPeriodId] = [
+                'marks' => $result['marks'],
+                'grade_name' => $result['grade_name'],
+                'grade_code' => $result['grade_code'],
+                'assessments' => $marks //Include assessments here
+            ];
+        }
+
+
+        return $returnArray;
+    }
+
+    //POCOR-9477
+    public function beforeMarshal(EventInterface $event, ArrayObject $data, ArrayObject $options)
+    {
+        if (!empty($data['student_id'])) {
+
+            $AssessmentItemResults = TableRegistry::getTableLocator()->get('Assessment.AssessmentItemResults');
+            $existing = $AssessmentItemResults->find()
+                ->select(['marks', 'assessment_grading_option_id'])
+                ->where([
+                    'student_id' => $data['student_id'],
+                    'assessment_id' => $data['assessment_id'],
+                    'education_subject_id' => $data['education_subject_id'],
+                    'education_grade_id' => $data['education_grade_id'],
+                    'academic_period_id' => $data['academic_period_id'],
+                    'institution_classes_id' => $data['institution_classes_id'],
+                    'institution_id' => $data['institution_id'],
+                    'assessment_period_id' => $data['assessment_period_id'],
+                ])
+                ->enableHydration(false)
+                ->first();
+            if ($existing) {
+                $data['_old_marks'] = $existing['marks'];
+                $data['_old_grade_option'] = $existing['assessment_grading_option_id'];
+            }
+        }
+    }
+
+    //POCOR-9477
+    public function beforeDelete(EventInterface $event, Entity $entity)
+    {
+        $oldMarks = $entity->get('_old_marks');
+        $oldOption = $entity->get('_old_grade_option');
+    }
+
+    //POCOR-9444
+    public function auditAssessmentItemResultsReport($academicPeriodId, $assessmentIds = null, $subjectIds = null, $studentIds = null, $classIds = null): array
+    {
+        $SubjectStudents = self::getDynamicTableInstance('institution_subject_students');
+        $ClassStudents = self::getDynamicTableInstance('institution_class_students');
+
+        //Fetch raw results with class_id
+        $query = $this->find('all')
+            ->select([
+                'grading_option_name' => 'AssessmentGradingOptions.name',
+                'grading_option_code' => 'AssessmentGradingOptions.code',
+                'assessment_name' => 'Assessments.name',
+                'assessment_period_name' => 'AssessmentPeriods.name',
+                $this->aliasField('student_id'),
+                $this->aliasField('assessment_period_id'),
+                $this->aliasField('academic_period_id'),
+                $this->aliasField('education_subject_id'),
+                $this->aliasField('education_grade_id'),
+                $this->aliasField('assessment_id'),
+                'institution_class_id' => $ClassStudents->aliasField('institution_class_id')
+            ])
+            ->contain(['AssessmentGradingOptions','AssessmentPeriods','Assessments'])
+            ->innerJoin([$SubjectStudents->getAlias() => $SubjectStudents->getTable()], [
+                $SubjectStudents->aliasField('student_id') . ' = ' . $this->aliasField('student_id'),
+                $SubjectStudents->aliasField('institution_id') . ' = ' . $this->aliasField('institution_id'),
+                $SubjectStudents->aliasField('academic_period_id') . ' = ' . $this->aliasField('academic_period_id'),
+                $SubjectStudents->aliasField('education_grade_id') . ' = ' . $this->aliasField('education_grade_id'),
+                $SubjectStudents->aliasField('education_subject_id') . ' = ' . $this->aliasField('education_subject_id')
+            ])
+            ->leftJoin([$ClassStudents->getAlias() => $ClassStudents->getTable()], [
+                $ClassStudents->aliasField('student_id') . ' = ' . $this->aliasField('student_id'),
+                $ClassStudents->aliasField('academic_period_id') . ' = ' . $this->aliasField('academic_period_id')
+            ])->where([
+                $this->aliasField('academic_period_id IN') => $academicPeriodId
+            ])
+            ->disableHydration();
+
+        if (!empty($assessmentIds)) {
+            $query->where([$this->aliasField('assessment_id') . ' IN' => $assessmentIds]);
+        }
+
+        if (!empty($subjectIds)) {
+            $query->where([$this->aliasField('education_subject_id') . ' IN' => $subjectIds]);
+        }
+
+        if (!empty($studentIds)) {
+            $query->where([$this->aliasField('student_id') . ' IN' => $studentIds]);
+        }
+        if (!empty($classIds)) {
+            $query->where([$this->aliasField('institution_classes_id') . ' IN' => $classIds]);
+        }
+
+        $results = $query->toArray();
+        $marksPerClass = [];
+
+        foreach ($results as $row) {
+            $classId = $row['institution_class_id'];
+            $academicPeriodIdRow = $row['academic_period_id'];
+
+            if (!$classId || !$academicPeriodIdRow) {
+                continue;
+            }
+
+            if (isset($marksPerClass[$academicPeriodIdRow][$classId])) {
+                continue;
+            }
+
+            $marks = self::getMarksForClass([
+                'academic_period_id' => $academicPeriodIdRow,
+                'class_id' => $classId
+            ]);
+
+            if (!is_array($marks)) {
+                $marks = [];
+            }
+
+            $marksWithSimpleMarks = self::getMarksWithSimpleMarks($marks);
+            $marksPerStudent = self::getMarksPerStudentPerSubjectArray($marksWithSimpleMarks);
+
+            $marksPerClass[$academicPeriodIdRow][$classId] = $marksPerStudent;
+        }
+
+
+        //Process result rows
+        $returnArray = [];
+        foreach ($results as $result)
+        {
+            $studentId = $result['student_id'];
+            $subjectId = $result['education_subject_id'];
+            $assessmentPeriodId = $result['assessment_period_id'];
+            $classId = $result['institution_class_id'];
+            $academicPeriodIdRow = $result['academic_period_id'];
+
+            if (empty($classId) || empty($academicPeriodIdRow)) {
+                continue;
+            }
+
+            $marks =
+                $marksPerClass[$academicPeriodIdRow][$classId][$studentId][$subjectId][$assessmentPeriodId]
+                ?? [];
+
+            $totalMarks = array_sum(array_column($marks, 'simple_mark'));
+
+            $returnArray[$studentId][$academicPeriodIdRow][$subjectId][$assessmentPeriodId] = [
+                'marks' => round($totalMarks, 2),
+                'grade_name' => $result['grade_name'],
+                'grade_code' => $result['grade_code'],
+                'assessments' => $marks
+            ];
+        }
+
+        return $returnArray;
     }
 
 }

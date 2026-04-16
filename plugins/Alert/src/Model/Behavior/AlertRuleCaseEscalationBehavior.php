@@ -7,15 +7,15 @@ use Alert\Model\Behavior\AlertRuleBehavior;
 
 use Cake\ORM\Entity;
 use Cake\Network\Request;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 
-/* POCOR-7462 for cases alert rule */ 
+/* POCOR-7462 for cases alert rule */
 class AlertRuleCaseEscalationBehavior extends AlertRuleBehavior
 {
     protected $_defaultConfig = [
         'feature' => 'CaseEscalation',
         'name' => 'Case Escalation',
-        'method' => 'Email',
+        'method' => ['Email','SMS'], // POCOR-8286
         'threshold' => [
             'value' => [
                 'type' => 'integer',
@@ -46,7 +46,7 @@ class AlertRuleCaseEscalationBehavior extends AlertRuleBehavior
             '${assignee.third_name}'=>'Assignee Third Name.',
             '${assignee.last_name}'=>'Assignee Last Name.',
         ]
-       
+
      ];
 
     public function initialize(array $config): void
@@ -54,34 +54,37 @@ class AlertRuleCaseEscalationBehavior extends AlertRuleBehavior
         parent::initialize($config);
     }
 
-    public function beforeMarshal(Event $event, ArrayObject $data, ArrayObject $options)
+    public function beforeMarshal(EventInterface $event, ArrayObject $data, ArrayObject $options)
     {
         $model = $this->_table;
         if (isset($data['feature']) && !empty($data['feature']) && $data['feature'] == $this->alertRule) {
 
             if (isset($data['submit']) && $data['submit'] == 'save') {
-                $validator = $model->validator();
+                // POCOR-8286 start
+                $validator = $model->getValidator();
                 $validator->add('value', [
                     'ruleRange' => [
                         'rule' => ['range', 1, 30],
                         'message' => __('Value must be within 1 to 30')
                     ]
                 ]);
+                $model->setValidator('forSave', $validator);
+                // POCOR-8286 end
             }
         }
     }
 
-    public function onCaseEscalationSetupFields(Event $event, Entity $entity)
+    public function onCaseEscalationSetupFields(EventInterface $event, Entity $entity)
     {
         $this->onAlertRuleSetupFields($event, $entity);
     }
 
-    public function onGetCaseThreshold(Event $event, Entity $entity)
+    public function onGetCaseThreshold(EventInterface $event, Entity $entity)
     {
         $thresholdData = json_decode($entity->threshold, true);
         return $thresholdData['value'];
     }
 
 
-   
+
 }

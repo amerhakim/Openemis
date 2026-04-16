@@ -4,10 +4,9 @@ namespace Security\Controller;
 
 use ArrayObject;
 use App\Controller\AppController;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\ORM\Table;
 use Cake\ORM\TableRegistry;
-use Cake\Event\EventInterface;
 
 class SecuritiesController extends AppController
 {
@@ -62,7 +61,7 @@ class SecuritiesController extends AppController
             $this->set('viewUrl', $viewUrl);
             $this->set('alertUrl', $alertUrl);
             $this->set('moduleKey', $moduleKey);
-            $header = __('Security') . ' - ' . TableRegistry::get('Security.SecurityRoles')->get($this->ControllerAction->paramsDecode($roleId))->name;
+            $header = __('Security') . ' - ' . TableRegistry::getTableLocator()->get('Security.SecurityRoles')->get($this->ControllerAction->paramsDecode($roleId))->name;
             $this->set('contentHeader', __($header));
             $this->render('Permissions/permission_edit');
         } else {
@@ -126,20 +125,20 @@ class SecuritiesController extends AppController
         $this->set('contentHeader', __($header));
     }
 
-    public function onInitialize(Event $event, Table $model, ArrayObject $extra)
+    public function onInitialize(EventInterface $event, Table $model, ArrayObject $extra)
     {
         //change header in POCOR-7175
         if($model->getAlias() =='SystemGroupsList') {
              $header = __('System Groups');
             $listId = $this->request->getQuery('userGroupId');
-            $table= TableRegistry::get('Security.SecurityGroups');
+            $table= TableRegistry::getTableLocator()->get('Security.SecurityGroups');
             $headerName = $table->find()->where(['id' => $listId])->first()->name;
             $header .= ' - ' . __($model->getHeader($headerName));
             $this->set('contentHeader', $header);
         }elseif($model->getAlias() == 'UserGroupsList') {
             $header = __('User Groups');
             $listId = $this->request->getQuery('userGroupId');
-            $table= TableRegistry::get('Security.UserGroups');
+            $table= TableRegistry::getTableLocator()->get('Security.UserGroups');
             $headerName = $table->find()->where(['id IS ' => $listId])->first()->name;
             $header .= ' - ' . __($model->getHeader($headerName));
             $this->set('contentHeader', $header);
@@ -155,26 +154,65 @@ class SecuritiesController extends AppController
         return $this->redirect(['action' => 'Users']);
     }
 
+    /**
+     * POCOR-9370
+     * Generate the tab elements for the user view.
+     *
+     * Depending on the query parameter "super", this method dynamically builds
+     * the tab navigation. If "super" equals 1, only the **Account** tab is shown. 
+     * Otherwise, both the **Details** and **Account** tabs are included.
+     * The final set of tabs is filtered through the tab permission check before returning.
+     *
+     * @param array $options Optional parameters (may contain 'id').
+     * @return array Tab elements after permission check.
+     */
     public function getUserTabElements($options = [])
     {
         $plugin = $this->getPlugin();
         $name = $this->getName();
-
-        $id = (isset($options['id']))? $options['id']: $this->request->getSession()->read($name.'.id');
-
-        $tabElements = [
-            $this->name => [
-                'url' => ['plugin' => $plugin, 'controller' => $name, 'action' => 'Users', 'view', $this->ControllerAction->paramsEncode(['id' => $id])],
-                'text' => __('Details')
-            ],
-            'Accounts' => [
-                'url' => ['plugin' => $plugin, 'controller' => $name, 'action' => 'Accounts', 'view', $this->ControllerAction->paramsEncode(['id' => $id])],
+        $id = isset($options['id']) ? $options['id'] : $this->request->getSession()->read($name . '.id');
+       
+        $tabElements = [];
+        $currentUser = $this->Auth->user(); 
+        $Users = TableRegistry::getTableLocator()->get('Security.Users');
+        $checkUser = $Users->find()->where(['id' => $id])->first();
+        if ($checkUser && $checkUser->super_admin === 1) { 
+            $tabElements['Accounts'] = [
+                'url' => [
+                    'plugin' => $plugin,
+                    'controller' => $name,
+                    'action' => 'Accounts',
+                    'view',
+                    $this->ControllerAction->paramsEncode(['id' => $id])
+                ],
                 'text' => __('Account')
-            ]
-        ];
+            ];
+        } else {
+            $tabElements[$name] = [
+                'url' => [
+                    'plugin' => $plugin,
+                    'controller' => $name,
+                    'action' => 'Users',
+                    'view',
+                    $this->ControllerAction->paramsEncode(['id' => $id])
+                ],
+                'text' => __('Details')
+            ];
+            $tabElements['Accounts'] = [
+                'url' => [
+                    'plugin' => $plugin,
+                    'controller' => $name,
+                    'action' => 'Accounts',
+                    'view',
+                    $this->ControllerAction->paramsEncode(['id' => $id])
+                ],
+                'text' => __('Account')
+            ];
+        }
 
         return $this->TabPermission->checkTabPermission($tabElements);
     }
+
 
     public function beforeRender(EventInterface $event)
     {

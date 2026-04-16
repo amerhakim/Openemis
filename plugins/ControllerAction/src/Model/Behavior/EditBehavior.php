@@ -5,7 +5,7 @@ use ArrayObject;
 use Cake\ORM\Table;
 use Cake\ORM\Entity;
 use Cake\ORM\Behavior;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Log\Log;
 use Cake\Http\ServerRequest;
 
@@ -22,7 +22,7 @@ class EditBehavior extends Behavior
         return $events;
     }
 
-    public function edit(Event $mainEvent, ArrayObject $extra)
+    public function edit(EventInterface $mainEvent, ArrayObject $extra)
     {
         $model = $this->_table;
         //POCOR-7485 use this for adminsitration > System Setup > Acadmic Period edit starts
@@ -30,6 +30,7 @@ class EditBehavior extends Behavior
             $model->setEntityClass(\Cake\ORM\Entity::class);
         }// end
         // POCOR-8543 START
+
 
         $request = $model->request;
         $editAccess = $this->getEditAccess($request, $model);
@@ -74,7 +75,11 @@ class EditBehavior extends Behavior
                 $ids = $model->ControllerAction->getQueryString($primaryKey);
             }
         }
-
+        //POCOR-9402 START bulk process edits for workflow_steps
+        if ($model->getTable() === 'workflow_steps' && preg_match('/^Bulk.*/', $model->getAlias())) {
+            $ids['id'] = 1;
+        }
+        // POCOR-9402 END
         $idKeys = $model->getIdKeys($model, $ids);
 
         $entity = false;
@@ -215,11 +220,11 @@ class EditBehavior extends Behavior
 
     /**
      * // POCOR-8534
-     * @param Event $mainEvent
+     * @param EventInterface $mainEvent
      * @param Table $model
      * @return mixed
      */
-    private function redirectToDashboard(Event $mainEvent, Table $model)
+    private function redirectToDashboard(EventInterface $mainEvent, Table $model)
     {
         $mainEvent->stopPropagation();
         $model->Alert->warning('general.notAccess');

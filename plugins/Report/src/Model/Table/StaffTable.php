@@ -6,7 +6,7 @@ use ArrayObject;
 use Cake\ORM\Entity;
 use Cake\ORM\Query;
 use Cake\ORM\TableRegistry;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Network\Request;
 use App\Model\Table\AppTable;
 use Cake\Validation\Validator;
@@ -16,7 +16,7 @@ use Cake\Http\ServerRequest;
 class StaffTable extends AppTable  {
     use MessagesTrait; //POCOR-5185
     const NO_FILTER = 0; //POCOR-6779
-    public function initialize(array $config): void 
+    public function initialize(array $config): void
     {
         $this->setTable('security_users');
         parent::initialize($config);
@@ -71,7 +71,7 @@ class StaffTable extends AppTable  {
         return $validator;
     }
 
-     public function addBeforePatch(Event $event, Entity $entity, ArrayObject $data, ArrayObject $options)
+     public function addBeforePatch(EventInterface $event, Entity $entity, ArrayObject $data, ArrayObject $options)
     {
         if ($data[$this->getAlias()]['feature'] == 'Report.StaffDuties') {
             $options['validate'] = 'StaffDuties';
@@ -89,14 +89,14 @@ class StaffTable extends AppTable  {
         //POCOR-5185[end]
     }
     //POCOR - 7408 start
-    public function addBeforeAction(Event $event)
+    public function addBeforeAction(EventInterface $event)
     {
         $this->ControllerAction->field('area_education_id', ['type' => 'hidden', 'attr' => ['label'=>'Area Name','required' => true]]);
-       
+
     }
     //POCOR - 7408 end
 
-    public function beforeAction(Event $event)
+    public function beforeAction(EventInterface $event)
     {
         $this->fields = [];
 
@@ -119,7 +119,7 @@ class StaffTable extends AppTable  {
 
     }
 
-    public function onUpdateFieldFeature(Event $event, array $attr, $action, ServerRequest $request) {
+    public function onUpdateFieldFeature(EventInterface $event, array $attr, $action, ServerRequest $request) {
         $options = $this->controller->getFeatureOptions($this->getAlias());
         $attr['options'] = $this->controller->getFeatureOptions($this->getAlias());
         $attr['onChangeReload'] = true;
@@ -144,7 +144,7 @@ class StaffTable extends AppTable  {
         return $attr;
     }
 
-    public function onUpdateFieldStaffLeaveTypeId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldStaffLeaveTypeId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if (isset($this->request->getData($this->getAlias())['feature'])) {
             $feature = $this->request->getData($this->getAlias())['feature'];
@@ -184,7 +184,7 @@ class StaffTable extends AppTable  {
         return $attr;
     }
 
-    public function onUpdateFieldAcademicPeriodId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldAcademicPeriodId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if (isset($this->request->getData($this->getAlias())['feature'])) {
             $feature = $this->request->getData($this->getAlias())['feature'];
@@ -194,7 +194,7 @@ class StaffTable extends AppTable  {
                 'Report.StaffHealthReports',
                 'Report.Staff','Report.StaffPhoto',
                 'Report.StaffIdentities','Report.StaffContacts',
-                'Report.StaffQualifications','Report.StaffLicenses',
+                'Report.StaffQualifications',
                 'Report.StaffEmploymentStatuses',
                 'Report.StaffTrainingReports','Report.StaffPositions','Report.PositionSummary',
                 'Report.InstitutionStaffDetailed','Report.StaffSubjects', 'Report.StaffRequirements','Report.StaffOutOfSchool'])) {   // POCOR-4827
@@ -207,14 +207,14 @@ class StaffTable extends AppTable  {
                 $attr['select'] = false;
                  $attr['onChangeReload'] = true; //POCOR-6662
                 if (empty($request->getData($this->getAlias())['academic_period_id'])) {
-                    $request->getData($this->getAlias())['academic_period_id'] = $currentPeriod; //POCOR-6662 
+                    $request->getData($this->getAlias())['academic_period_id'] = $currentPeriod; //POCOR-6662
                 }
                 return $attr;
             }
         }
     }
 
-    public function onUpdateFieldAreaLevelId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldAreaLevelId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if (isset($this->request->getData($this->getAlias())['feature'])) {
             $feature = $this->request->getData($this->getAlias())['feature'];
@@ -248,7 +248,7 @@ class StaffTable extends AppTable  {
         return $attr;
     }
 
-    public function onUpdateFieldAreaEducationId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldAreaEducationId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if (isset($this->request->getData($this->getAlias())['feature'])) {
             $feature = $this->request->getData($this->getAlias())['feature'];
@@ -296,7 +296,7 @@ class StaffTable extends AppTable  {
         return $attr;
     }
 
-    public function onUpdateFieldSystemUsage(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldSystemUsage(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if (isset($this->request->getData($this->getAlias())['feature'])) {
             $feature = $this->request->getData($this->getAlias())['feature'];
@@ -313,15 +313,14 @@ class StaffTable extends AppTable  {
         }
     }
 
-    public function onUpdateFieldStatus(Event $event, array $attr, $action, ServerRequest $request) {
+    public function onUpdateFieldStatus(EventInterface $event, array $attr, $action, ServerRequest $request) {
         if ($action == 'add') {
+            $Workflow = TableRegistry::getTableLocator()->get('Workflow.WorkflowModels');
             if (isset($this->request->getData($this->getAlias())['feature'])) {
                 $feature = $this->request->getData($this->getAlias())['feature'];
-
                 if (in_array($feature, ['Report.StaffLicenses'])) {
-                    $licenseStatuses = $this->Workflow->getWorkflowStatuses('Staff.Licenses');
+                    $licenseStatuses = $this->getWorkflowStatuses(); //POCOR-9418
                     $licenseStatuses = ['-1' => __('All Statuses')] + $licenseStatuses;
-
                     $attr['type'] = 'select';
                     $attr['select'] = false;
                     $attr['options'] = $licenseStatuses;
@@ -331,7 +330,51 @@ class StaffTable extends AppTable  {
         }
     }
 
-    public function onExcelBeforeQuery(Event $event, ArrayObject $settings, Query $query) {
+    //POCOR-9418
+    public function getWorkflowStatuses()
+    {
+        $WorkflowModels = TableRegistry::getTableLocator()->get('Workflow.WorkflowModels');
+        $Workflows = TableRegistry::getTableLocator()->get('Workflow.Workflows');
+        $WorkflowFilters = TableRegistry::getTableLocator()->get('Workflow.WorkflowsFilters');
+        $WorkflowSteps = TableRegistry::getTableLocator()->get('Workflow.WorkflowSteps');
+        //workflow_model_id for Staff.Licenses
+        $workflowModel = $WorkflowModels->find()
+            ->select(['id'])
+            ->where(['model' => 'Staff.Licenses'])
+            ->first();
+
+        if (!$workflowModel) {
+            return [];
+        }
+        //latest workflow for this model
+        $latestWorkflow = $Workflows->find()
+            ->where(['workflow_model_id' => $workflowModel->id, ])
+            ->order(['id' => 'DESC'])
+            ->first();
+        if (!$latestWorkflow) {
+            return [];
+        }
+        $hasFilters = $WorkflowFilters->exists([
+            'workflow_id' => $latestWorkflow->id,
+            'filter_id !=' => 0
+        ]);
+
+        if (!$hasFilters) {
+            return [];
+        }
+        $steps = $WorkflowSteps->find()
+            ->select(['id', 'name'])
+            ->where(['workflow_id' => $latestWorkflow->id])
+            ->order(['id' => 'ASC'])
+            ->toArray();
+        $statuses = [];
+        foreach ($steps as $step) {
+            $statuses[$step->id] = $step->name;
+        }
+        return $statuses;
+    }
+
+    public function onExcelBeforeQuery(EventInterface $event, ArrayObject $settings, Query $query) {
         $requestData = json_decode($settings['process']['params']);
         $academicPeriodId = $requestData->academic_period_id;
         $areaId = $requestData->area_education_id;
@@ -391,7 +434,7 @@ class StaffTable extends AppTable  {
             $conditions['InstitutionStaff.institution_id'] = $institutionId;
         }
         if (!empty($areaId) && $areaId != -1) {
-            $conditions[$InstitutionsTable->aliasField('area_id')] = $areaId; 
+            $conditions[$InstitutionsTable->aliasField('area_id')] = $areaId;
         }
         $query
             ->select([
@@ -411,7 +454,7 @@ class StaffTable extends AppTable  {
                'external_reference' =>  $this->aliasField('external_reference'),
                'preferred_language' =>  $this->aliasField('preferred_language'),
                'last_login' =>  $this->aliasField('last_login'),
-                
+
             ])
             ->contain([
                 'AddressAreas' => [
@@ -451,19 +494,19 @@ class StaffTable extends AppTable  {
             ->where([$this->aliasField('is_staff') => 1, $conditions]);
     }
 
-    public function onExcelGetBirthcertificateNumber(Event $event, Entity $entity)
+    public function onExcelGetBirthcertificateNumber(EventInterface $event, Entity $entity)
     {
-        
+
         $userTable = TableRegistry::getTableLocator()->get('security_users');
         $userIdentities = TableRegistry::getTableLocator()->get('user_identities');
         $IdentityType = TableRegistry::getTableLocator()->get('FieldOption.IdentityTypes');
         $birth_certificate_result = $IdentityType->find('all')
-                                     ->select('id')   
+                                     ->select('id')
                                      ->where([$IdentityType->aliasField('name') => 'Birth Certificate'])
                                      ->first();
         $birth_certificate_id = 0;
         if(!empty($birth_certificate_result)){
-            $birth_certificate_id = $birth_certificate_result->id; 
+            $birth_certificate_id = $birth_certificate_result->id;
         }
        $data = $userTable->find()
                 ->select(['birth_certificate' => $userIdentities->aliasField('number')])
@@ -479,18 +522,18 @@ class StaffTable extends AppTable  {
             return $getbirthCertificate;
     }
 
-    public function onExcelGetOtherIdentityType(Event $event, Entity $entity)
+    public function onExcelGetOtherIdentityType(EventInterface $event, Entity $entity)
     {
         $userTable = TableRegistry::getTableLocator()->get('User.Users');
         $userIdentities = TableRegistry::getTableLocator()->get('User.UserIdentities');
         $IdentityType = TableRegistry::getTableLocator()->get('FieldOption.IdentityTypes');
         $birth_certificate_result = $IdentityType->find('all')
-                                     ->select('id')   
+                                     ->select('id')
                                      ->where([$IdentityType->aliasField('name') => 'Birth Certificate'])
                                      ->first();
         $birth_certificate_id = 0;
         if(!empty($birth_certificate_result)){
-            $birth_certificate_id = $birth_certificate_result->id; 
+            $birth_certificate_id = $birth_certificate_result->id;
         }
        $data = $userTable->find()
                 ->select(['IdentityTypes' => $IdentityType->aliasField('name'), 'number' => $userIdentities->aliasField('number')])
@@ -502,7 +545,7 @@ class StaffTable extends AppTable  {
             ])
             ->where([$userIdentities->aliasField('identity_type_id IS NOT') => $birth_certificate_id,
                      $userIdentities->aliasField('security_user_id') => $entity->user_id])->toArray();
-        
+
         $entity->getIdentityTypes = '';
         $entity->getIdentitynumber = '';
         if(!empty($data)){
@@ -514,12 +557,12 @@ class StaffTable extends AppTable  {
          return $entity->getIdentityTypes;
     }
 
-    public function onExcelGetOtherIdentityNumber(Event $event, Entity $entity)
+    public function onExcelGetOtherIdentityNumber(EventInterface $event, Entity $entity)
     {
         return $entity->getIdentitynumber;
     }
 
-    public function onExcelUpdateFields(Event $event, ArrayObject $settings, ArrayObject $fields) {
+    public function onExcelUpdateFields(EventInterface $event, ArrayObject $settings, ArrayObject $fields) {
         $IdentityType = TableRegistry::getTableLocator()->get('FieldOption.IdentityTypes');
         $identity = $IdentityType->getDefaultEntity();
          $newFields[] = [
@@ -603,13 +646,13 @@ class StaffTable extends AppTable  {
         $newFields[] = [
             'key' => 'birth_date',
             'field' => 'birth_date',
-            'type' => 'date',
+            'type' => 'string', // POCOR-9510
             'label' => __('Date of Birth')
         ];
         $newFields[] = [
             'key' => 'death_date',
             'field' => 'death_date',
-            'type' => 'date',
+            'type' => 'string', // POCOR-9510
             'label' => __('Date of death')
         ];
         $newFields[] = [
@@ -660,7 +703,7 @@ class StaffTable extends AppTable  {
         $fields->exchangeArray($newFields);
     }
 
-    public function onUpdateFieldAreaId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldAreaId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if (isset($this->request->getData($this->getAlias())['feature'])) {
             $feature = $this->request->getData($this->getAlias())['feature'];
@@ -687,7 +730,7 @@ class StaffTable extends AppTable  {
         }
         return $attr;
     }
-    public function onUpdateFieldInstitutionId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldInstitutionId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         $InstitutionsTable = TableRegistry::getTableLocator()->get('Institution.Institutions');
         if (isset($this->request->getData($this->getAlias())['feature'])) {
@@ -784,12 +827,12 @@ class StaffTable extends AppTable  {
 
                            $institutionOptions = ['' => '-- ' . __('Select') . ' --', '0' => __('All Institutions')]+ $institutionList ;
                         } else {
-                            
+
                             $institutionOptions = ['' => '-- ' . __('Select') . ' --', '0' => __('All Institutions')] + $institutionList;
                         }
-                        
+
                     } else {
-                        
+
                         $institutionOptions = ['' => '-- ' . __('Select') . ' --'] + $institutionList;
                     }
 
@@ -804,7 +847,7 @@ class StaffTable extends AppTable  {
         }
     }
     //Start:POCOR-6779
-    public function onUpdateFieldEducationGradeId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldEducationGradeId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if (isset($this->request->getData($this->getAlias())['academic_period_id'])) {
             $feature = $this->request->getData($this->getAlias())['feature'];
@@ -837,7 +880,7 @@ class StaffTable extends AppTable  {
                     ->toArray();
                 if (in_array($feature, ['Report.StaffSubjects'])) {
                     $attr['onChangeReload'] = true;
-                } 
+                }
                 $attr['type'] = 'select';
                 $attr['select'] = false;
                 $attr['options'] = ['-1' => __('All Grades')] + $gradeOptions;
@@ -872,7 +915,7 @@ class StaffTable extends AppTable  {
         }
     }
 
-    public function onUpdateFieldEducationSubjectId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldEducationSubjectId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
 
         if (isset($this->request->getData($this->getAlias())['feature'])) {
@@ -880,7 +923,7 @@ class StaffTable extends AppTable  {
             if (in_array($feature,
                         [
                             'Report.InstitutionSubjects'
-                            
+
                         ])
                 ) {
 
@@ -896,7 +939,7 @@ class StaffTable extends AppTable  {
                 $attr['type'] = 'select';
                 $attr['select'] = false;
                 $attr['options'] = ['' => __('All Subjects')] + $subjectOptions;
-            } elseif(in_array($feature, ['Report.StaffSubjects'])){ 
+            } elseif(in_array($feature, ['Report.StaffSubjects'])){
 
                 $EducationGradesSubjects = TableRegistry::getTableLocator()->get('Education.EducationGradesSubjects');
                 $EducationSubjects = TableRegistry::getTableLocator()->get('Education.EducationSubjects');
@@ -936,7 +979,7 @@ class StaffTable extends AppTable  {
     }
     //End:POCOR-6779
 
-    public function onUpdateFieldHealthReportType(Event $event, array $attr, $action, ServerRequest $request){
+    public function onUpdateFieldHealthReportType(EventInterface $event, array $attr, $action, ServerRequest $request){
         if (isset($request->getData($this->getAlias())['feature'])) {
             $feature = $this->request->getData($this->getAlias())['feature'];
             if ((in_array($feature, ['Report.StaffHealthReports']))
@@ -971,7 +1014,7 @@ class StaffTable extends AppTable  {
      * @return array
      * @ticket POCOR-5185
     **/
-    public function onUpdateFieldStudentPerTeacherRatio(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldStudentPerTeacherRatio(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         $feature = $this->request->getData($this->getAlias())['feature'] ?? null;
         if ($feature && in_array($feature, ['Report.StaffRequirements'])) {
@@ -989,7 +1032,7 @@ class StaffTable extends AppTable  {
      * @return array
      * @ticket POCOR-5185
      **/
-    public function onUpdateFieldUpperTolerance(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldUpperTolerance(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if (in_array(($this->request->getData($this->getAlias())['feature'] ?? null), ['Report.StaffRequirements'])) {
             $attr['type'] = 'integer';
@@ -1008,7 +1051,7 @@ class StaffTable extends AppTable  {
      * @return array
      * @ticket POCOR-5185
      **/
-    public function onUpdateFieldLowerTolerance(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldLowerTolerance(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if (in_array(($this->request->getData($this->getAlias())['feature'] ?? null), ['Report.StaffRequirements'])) {
             $attr['type'] = 'integer';
@@ -1042,7 +1085,25 @@ class StaffTable extends AppTable  {
     }
     //POCOR-5185[end]
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize = true)
+    // POCOR-9510 start
+    public function onExcelGetBirthDate(EventInterface $event, Entity $entity) {
+        if (!empty($entity->birth_date)) {
+            return $this->formatDate($entity->birth_date);
+        }else{
+            return '';
+        }
+    }
+
+    public function onExcelGetDeathDate(EventInterface $event, Entity $entity) {
+        if (!empty($entity->death_date)) {
+            return $this->formatDate($entity->death_date);
+        } else {
+            return '';
+        }
+    }
+
+    // POCOR-9510 end
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize = true)
     {
         switch ($field) {
             case 'feature':

@@ -4,7 +4,7 @@ namespace Report\Model\Table;
 use ArrayObject;
 use Cake\ORM\Entity;
 use Cake\ORM\Query;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Network\Request;
 use App\Model\Table\AppTable;
 use App\Model\Traits\OptionsTrait;
@@ -34,14 +34,14 @@ class SubjectsBookListsTable extends AppTable
         ]);
     }
 
-   public function beforeAction(Event $event)
+   public function beforeAction(EventInterface $event)
     {
         $this->fields = [];
         $this->ControllerAction->field('feature', ['select' => false]);
         $this->ControllerAction->field('format');
     }
 
-   public function onExcelBeforeStart(Event $event, ArrayObject $settings, ArrayObject $sheets)
+   public function onExcelBeforeStart(EventInterface $event, ArrayObject $settings, ArrayObject $sheets)
     {
        $sheets[] = [
             'name' => $this->getAlias(),
@@ -51,7 +51,7 @@ class SubjectsBookListsTable extends AppTable
         ];
     }
 
-    public function onExcelBeforeQuery(Event $event, ArrayObject $settings, Query $query)
+    public function onExcelBeforeQuery(EventInterface $event, ArrayObject $settings, Query $query)
     {
        $requestData = json_decode($settings['process']['params']);
        $academicPeriodId = $requestData->academic_period_id;
@@ -89,8 +89,8 @@ class SubjectsBookListsTable extends AppTable
                 'date_of_birth' => 'Users.date_of_birth',
                 'institution_class_name' => 'InstitutionClasses.name',
                 'education_subject_name' => 'EducationSubjects.name',
-                'textbook_code' => 'Textbooks.code',
-                'textbook_name' => 'Textbooks.title',
+                //'textbook_code' => 'Textbooks.code', // POCOR-9361
+               //'textbook_name' => 'Textbooks.title', // POCOR-9361
                 'start_date' => 'InstitutionStudents.start_date',//POCOR-5740
             ])
            ->InnerJoin(['Users' => 'security_users'], [
@@ -115,27 +115,34 @@ class SubjectsBookListsTable extends AppTable
             ->innerJoin(['EducationSubjects' => 'education_subjects'], [ // POCOR-8993  instead of left join, to remove deleted records
                     'EducationSubjects.id = ' . 'SubjectsBookLists.education_subject_id'
                      ])
-            ->innerJoin(['Textbooks' => 'textbooks'], [ // POCOR-8993  instead of left join, to remove deleted records
-                    'Textbooks.education_subject_id = ' . 'SubjectsBookLists.education_subject_id'
-                    ])
+            // POCOR-9361
+            // ->innerJoin(['Textbooks' => 'textbooks'], [ // POCOR-8993  instead of left join, to remove deleted records
+            //         'Textbooks.education_subject_id = ' . 'SubjectsBookLists.education_subject_id'
+            //         ])
+            // POCOR-9361
             ->where($conditions)
-            ->group(['Users.id', // POCOR-8993  to remove dublicates
-                'Textbooks.code', // POCOR-8993 to remove dublicates
-                'Textbooks.title', // POCOR-8993  to remove dublicates
+            //POCOR-9361[START]
+            // ->group(['Users.id', // POCOR-8993  to remove dublicates
+            //     'Textbooks.code', // POCOR-8993 to remove dublicates
+            //     'Textbooks.title', // POCOR-8993  to remove dublicates
+            // ], true)
+            ->group(['Users.id',
+                'SubjectsBookLists.institution_subject_id',
             ], true)
             //POCOR-5740 starts
+            //POCOR-9361[END]
             ->order([
                 // POCOR-8993 added order to make list more clear
                 'Users.first_name' => 'ASC',
                 'Users.last_name' => 'ASC',
-                'InstitutionStudents.start_date' => 'DESC',
-                'Textbooks.title' => 'ASC',
+                // 'InstitutionStudents.start_date' => 'DESC', //POCOR-9361
+                // 'Textbooks.title' => 'ASC', // POCOR-9361
             ], true);
             //POCOR-5740 ends
         }
 
 
-    public function onExcelUpdateFields(Event $event, ArrayObject $settings, $fields)
+    public function onExcelUpdateFields(EventInterface $event, ArrayObject $settings, $fields)
     {
         $cloneFields = $fields->getArrayCopy();
 

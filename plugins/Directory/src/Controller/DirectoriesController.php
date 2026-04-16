@@ -3,7 +3,7 @@
 namespace Directory\Controller;
 
 use ArrayObject;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Log\Log;
 use Cake\ORM\Table;
 use Cake\ORM\Query;
@@ -12,7 +12,6 @@ use Cake\Utility\Inflector;
 use App\Controller\AppController;
 use Cake\Http\Response;
 use Cake\Http\Client;
-use Cake\Event\EventInterface;
 
 class DirectoriesController extends AppController
 {
@@ -52,9 +51,9 @@ class DirectoriesController extends AppController
         $this->loadComponent('Configuration.Configuration');
         $this->loadComponent('User.Image');
         $this->loadComponent('Institution.CreateUsers');
-        $this->loadModel('FieldOption.Nationalities');
-        $this->loadModel('Directory.Directories');
-        $this->loadModel('Area.AreaAdministratives');
+        $this->Nationalities = $this->fetchTable('FieldOption.Nationalities');
+        $this->Directories = $this->fetchTable('Directory.Directories');
+        $this->AreaAdministratives = $this->fetchTable('Area.AreaAdministratives');
         $this->attachAngularModules();
         $this->attachAngularModulesForDirectory();
         //POCOR-5672 it is used for removing csrf token mismatch condition in directory external search
@@ -143,6 +142,13 @@ class DirectoriesController extends AppController
     {
         $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'Staff.Employments']);
     }
+
+    // POCOR-9287 start
+    public function StaffEntitlement()
+    {
+        $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'Institution.StaffEntitlement']);
+    }
+    // POCOR-9287 end
 
     public function StaffQualifications()
     {
@@ -526,7 +532,7 @@ class DirectoriesController extends AppController
      *
      * @param string $tableName . POCOR-8231
      * @return \Cake\ORM\Table
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public function getDynamicTableInstance(string $tableName): Table
     {
@@ -538,7 +544,7 @@ class DirectoriesController extends AppController
             // Try to get the table instance directly
             return $locator->get($tableName);
         } catch (\Exception $e) {
-            Log::debug('Error: ' . $e->getMessage());
+            // Log::error('Error: ' . $e->getMessage()); // POCOR-9481
         }
 
         $parts = explode('.', $tableName);
@@ -595,7 +601,7 @@ class DirectoriesController extends AppController
             $this->set('ngController', 'StudentResultsCtrl as StudentResultsController');
 
             // Start POCOR-5188
-            $manualTable = TableRegistry::get('Manuals');
+            $manualTable = TableRegistry::getTableLocator()->get('Manuals');
             $ManualContent = $manualTable->find()->select(['url'])->where([
                 $manualTable->aliasField('function') => 'Assessments',
                 $manualTable->aliasField('module') => 'Directory',
@@ -666,7 +672,7 @@ class DirectoriesController extends AppController
             $this->set('ngController', 'StudentExaminationResultsCtrl as StudentExaminationResultsController');
 
             // Start POCOR-5188
-            $manualTable = TableRegistry::get('Manuals');
+            $manualTable = TableRegistry::getTableLocator()->get('Manuals');
             $ManualContent = $manualTable->find()->select(['url'])->where([
                 $manualTable->aliasField('function') => 'Examinations',
                 $manualTable->aliasField('module') => 'Directory',
@@ -697,7 +703,7 @@ class DirectoriesController extends AppController
         $this->set('ngController', 'StaffAttendancesCtrl as $ctrl');
 
         // Start POCOR-5188
-        $manualTable = TableRegistry::get('Manuals');
+        $manualTable = TableRegistry::getTableLocator()->get('Manuals');
         $ManualContent = $manualTable->find()->select(['url'])->where([
             $manualTable->aliasField('function') => 'Attendances',
             $manualTable->aliasField('module') => 'Directory',
@@ -863,7 +869,7 @@ class DirectoriesController extends AppController
         $this->set('contentHeader', $header);
     }
 
-    public function onInitialize(Event $event, Table $model, ArrayObject $extra)
+    public function onInitialize(EventInterface $event, Table $model, ArrayObject $extra)
     {
         $getQuery = $this->request->getParam('pass');
         $action = $this->request->getParam('action');
@@ -960,7 +966,12 @@ class DirectoriesController extends AppController
                     $alias = substr($alias, 7);
                 }
                 $this->Navigation->addCrumb($model->getHeader($alias));
-                $header = $header . ' - ' . $model->getHeader($alias);
+                $directoryUrl =  $this->request->getAttribute('params')['pass'][0];
+                if($directoryUrl == 'index'){
+                    $header = $model->getHeader($alias);
+                }else{
+                    $header = $header . ' - ' . $model->getHeader($alias);
+                }
             }
 
             $this->set('contentHeader', $header);
@@ -1076,12 +1087,12 @@ class DirectoriesController extends AppController
         }
     }
 
-    public function beforeQuery(Event $event, Table $model, Query $query, ArrayObject $extra)
+    public function beforeQuery(EventInterface $event, Table $model, Query $query, ArrayObject $extra)
     {
         $this->beforePaginate($event, $model, $query, $extra);
     }
 
-    public function beforePaginate(Event $event, Table $model, Query $query, ArrayObject $options)
+    public function beforePaginate(EventInterface $event, Table $model, Query $query, ArrayObject $options)
     {
         $session = $this->request->getSession();
         if ($model->getAlias() != 'Directories') {
@@ -1417,7 +1428,7 @@ class DirectoriesController extends AppController
      * Gets a unique OpenEMIS ID. POCOR-8231-C4
      *
      * @return \Cake\Http\Response The JSON response containing the unique OpenEMIS ID
-     * @author Khindol Madraimov
+     *
      */
     public function getUniqueOpenemisId(): Response
     {
@@ -1435,7 +1446,7 @@ class DirectoriesController extends AppController
      * Gets an auto-generated password. POCOR-8231-C4
      *
      * @return \Cake\Http\Response The JSON response containing the auto-generated password
-     * @author Khindol Madraimov
+     *
      */
     public function getAutoGeneratedPassword(): Response
     {
@@ -1450,7 +1461,7 @@ class DirectoriesController extends AppController
      * Gets the list of nationalities with identities. POCOR-8231-C4
      *
      * @return \Cake\Http\Response The JSON response containing the list of nationalities
-     * @author Khindol Madraimov
+     *
      */
     public function getNationalities(): Response
     {
@@ -1466,6 +1477,12 @@ class DirectoriesController extends AppController
                 'identity_type_id' => $nationalitiesTable->aliasField('identity_type_id'),
                 'identity_type_name' => 'IdentityTypes.name'
             ])
+            //POCOR-9542[START]
+            ->order([
+                $nationalitiesTable->aliasField('default') => 'DESC', // default = 1 first
+                $nationalitiesTable->aliasField('name') => 'ASC'      // optional: then by name
+            ])
+            //POCOR-9542[END]
             ->toArray();
 
         $resultArray = array_map(function ($nationality) {
@@ -1485,7 +1502,7 @@ class DirectoriesController extends AppController
      *
      * @param array $response The response data
      * @return \Cake\Http\Response The JSON response
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function sendJsonResponse(array $response): Response
     {
@@ -1500,7 +1517,7 @@ class DirectoriesController extends AppController
      * Gets the list of identity types. POCOR-8231-C4
      *
      * @return \Cake\Http\Response The JSON response containing the list of identity types
-     * @author Khindol Madraimov
+     *
      */
     public function getIdentityTypes(): Response
     {
@@ -1522,7 +1539,7 @@ class DirectoriesController extends AppController
      * Gets the list of genders. POCOR-8231-C4
      *
      * @return \Cake\Http\Response The JSON response containing the list of genders
-     * @author Khindol Madraimov
+     *
      */
     public function getGenders(): Response
     {
@@ -1539,11 +1556,92 @@ class DirectoriesController extends AppController
         return $this->sendJsonResponse($resultArray);
     }
 
+    /** // POCOR-9481
+     * Convert gender string to OpenEMIS gender_id
+     */
+    private function matchGenderId(string $genderName): ?int
+    {
+        if (!$genderName) {
+            return null;
+        }
+
+        $genderName = strtolower(trim($genderName));
+
+        // Load genders table
+        $GenderTable = $this->getDynamicTableInstance('User.Genders');
+
+        $genders = $GenderTable
+            ->find()
+            ->select(['id', 'name'])
+            ->toArray();
+
+        foreach ($genders as $g) {
+            if (strtolower($g['name']) === $genderName) {
+                return $g['id'];
+            }
+        }
+
+        // fallback: return null (OpenEMIS will handle)
+        return null;
+    }
+    /**
+     * Resolve nationality name to nationality_id.
+     * If nationality does not exist → create it.
+     * POCOR-9481
+     */
+    private function matchOrCreateNationalityId(?string $nationalityName): ?int
+    {
+        if (empty($nationalityName)) {
+            return null;
+        }
+
+        $nationalityName = trim($nationalityName);
+        if ($nationalityName === '') {
+            return null;
+        }
+
+        // Table instances
+        $NationalitiesTable = $this->getDynamicTableInstance('FieldOption.Nationalities');
+        $UserNationalitiesTable = $this->getDynamicTableInstance('user_nationalities');
+
+        // ------------------------------------------------------------
+        // 1. SEARCH for existing nationality (case-insensitive)
+        // ------------------------------------------------------------
+        $existing = $NationalitiesTable
+            ->find()
+            ->where(['LOWER(name) =' => strtolower($nationalityName)])
+            ->first();
+
+        if ($existing) {
+            return (int)$existing->id;
+        }
+
+        // ------------------------------------------------------------
+        // 2. CREATE new nationality
+        // ------------------------------------------------------------
+        $new = $NationalitiesTable->newEntity([
+            'name' => $nationalityName,
+            'visible' => 1,
+            'editable' => 1,
+            'created_user_id' => 1,
+            'created' => date('Y-m-d H:i:s')
+        ]);
+
+        if (!$NationalitiesTable->save($new)) {
+            Log::error("Failed to create nationality: {$nationalityName}");
+            return null;
+        }
+
+//        Log::debug("Created new nationality: {$nationalityName} → ID {$new->id}");
+
+        return (int)$new->id;
+    }
+
     /**
      * Gets the list of user types. POCOR-8231-C4
      *
      * @return \Cake\Http\Response The JSON response containing the list of user types
-     * @author Khindol Madraimov
+     *
      */
     public function getUserType(): Response
     {
@@ -1584,7 +1682,7 @@ class DirectoriesController extends AppController
         return $events;
     }
 
-    public function isActionIgnored(Event $event, $action)
+    public function isActionIgnored(EventInterface $event, $action)
     {
         $pass = $this->request->getAttribute('params')['pass'];
         if (isset($pass[0]) && $pass[0] == 'downloadFile') {
@@ -1598,7 +1696,7 @@ class DirectoriesController extends AppController
      * Performs an internal directory search. POCOR-8231
      *
      * @return \Cake\Http\Response The JSON response containing the search results
-     * @author Khindol Madraimov
+     *
      */
     public function directoryInternalSearch(): Response
     {
@@ -1627,7 +1725,7 @@ class DirectoriesController extends AppController
      * Gets the request data. POCOR-8231
      *
      * @return array The request data
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function getRequestData(): array
     {
@@ -1637,9 +1735,9 @@ class DirectoriesController extends AppController
 
     public function getStaffCustomData($staff_id = null)
     {
-        $staffCustomFieldValues = TableRegistry::get('StaffCustomField.StaffCustomFieldValues');
-        $staffCustomFieldOptions = TableRegistry::get('StaffCustomField.StaffCustomFieldOptions');
-        $staffCustomFields = TableRegistry::get('StaffCustomField.StaffCustomFields');
+        $staffCustomFieldValues = TableRegistry::getTableLocator()->get('StaffCustomField.StaffCustomFieldValues');
+        $staffCustomFieldOptions = TableRegistry::getTableLocator()->get('StaffCustomField.StaffCustomFieldOptions');
+        $staffCustomFields = TableRegistry::getTableLocator()->get('StaffCustomField.StaffCustomFields');
         $staffCustomData = $staffCustomFieldValues->find()
             ->select([
                 'id' => $staffCustomFieldValues->aliasField('id'),
@@ -1704,9 +1802,9 @@ class DirectoriesController extends AppController
 
     public function getStudentCustomData($student_id = null)
     {
-        $studentCustomFieldValues = TableRegistry::get('StudentCustomField.StudentCustomFieldValues');
-        $studentCustomFieldOptions = TableRegistry::get('StudentCustomField.StudentCustomFieldOptions');
-        $studentCustomFields = TableRegistry::get('StudentCustomField.StudentCustomFields');
+        $studentCustomFieldValues = TableRegistry::getTableLocator()->get('StudentCustomField.StudentCustomFieldValues');
+        $studentCustomFieldOptions = TableRegistry::getTableLocator()->get('StudentCustomField.StudentCustomFieldOptions');
+        $studentCustomFields = TableRegistry::getTableLocator()->get('StudentCustomField.StudentCustomFields');
         $studentCustomData = $studentCustomFieldValues->find()
             ->select([
                 'id' => $studentCustomFieldValues->aliasField('id'),
@@ -1773,11 +1871,11 @@ class DirectoriesController extends AppController
 
     public function getCountInernalSearch($conditions = [], $identityNumber, $identityCondition = [], $userTypeCondition = [])
     {
-        $security_users = TableRegistry::get('Security.Users');
-        $userIdentities = TableRegistry::get('User.Identities');
-        $genders = TableRegistry::get('User.Genders');
-        $mainIdentityTypes = TableRegistry::get('FieldOption.IdentityTypes');
-        $mainNationalities = TableRegistry::get('User.Nationalities');
+        $security_users = TableRegistry::getTableLocator()->get('Security.Users');
+        $userIdentities = TableRegistry::getTableLocator()->get('User.Identities');
+        $genders = TableRegistry::getTableLocator()->get('User.Genders');
+        $mainIdentityTypes = TableRegistry::getTableLocator()->get('FieldOption.IdentityTypes');
+        $mainNationalities = TableRegistry::getTableLocator()->get('User.Nationalities');
         if ($identityNumber == '') {
             $security_users_result = $security_users
                 ->find()
@@ -1923,12 +2021,13 @@ class DirectoriesController extends AppController
      *
      * @return \Cake\Http\Response The JSON response containing the search results
      * @throws \Exception If there is an error during the search process
-     * @author Khindol Madraimov
+     *
      */
     public function directoryExternalSearch(): Response
     {
         $requestInput = $this->getRequestData();
         $params = $requestInput['params'] ?? $requestInput;
+//        Log::debug(print_r([__FUNCTION__ => $params], true)); // POCOR-9481
         $firstName = $params['first_name'] ?? null;
         $lastName = $params['last_name'] ?? null;
         $openemisNo = $params['openemis_no'] ?? null;
@@ -1941,8 +2040,8 @@ class DirectoriesController extends AppController
         $searchType = $params['search_type'] ?? '';
 
         $ExternalAttributes = $this->getDynamicTableInstance('Configuration.ExternalDataSourceAttributes');
-        $attributesQuery = $ExternalAttributes
-            ->find('list', [
+        $attributes = $ExternalAttributes
+            ->find('list', [ // POCOR-9481
                 'keyField' => 'attribute_field',
                 'valueField' => 'value'
             ])
@@ -1950,14 +2049,18 @@ class DirectoriesController extends AppController
                 'ConfigItems.type' => 'External Data Source - Identity',
                 $ExternalAttributes->aliasField('external_data_source_type') . ' = ConfigItems.label'
             ])
+            ->where('ConfigItems.label = "' . $searchType . '"') // POCOR-9481
             ->toArray();
+//        Log::debug(print_r([__FUNCTION__ => $attributes], true));
+//        Log::debug(print_r([__FUNCTION__ => $searchType], true));
 
-        $attributes = $attributesQuery;
 
         $noData = json_encode(['data' => [], 'total' => 0]);
         try {
             if ($searchType === 'UNHCR') {
                 $response = $this->getUNHCRData($attributes, $noData, $identityNumber, $dateOfBirth);
+            } elseif ($searchType === 'Seychelles Civil Status') { // POCOR-9481
+                $response = $this->getSeychellesData($attributes, $noData, $identityNumber, $dateOfBirth);
             } elseif ($searchType === 'OpenEMIS Core') {
 //                $response = ['data' => ['first_name' => 'Pablo']];
 
@@ -1981,7 +2084,7 @@ class DirectoriesController extends AppController
      * @param string $dateOfBirth Date of birth for the search
      * @return array Data fetched from UNHCR API or no data message
      * @throws \Exception If there is an error during the data fetching process
-     * @author Khindol Madraimov
+     *
      */
     private function getUNHCRData($attributes, $noData, $identityNumber, $dateOfBirth): array
     {
@@ -2038,6 +2141,132 @@ class DirectoriesController extends AppController
         return $responseData;
     }
 
+    /**
+     * Fetches Seychelles Civil Status data using OAuth2 client_credentials.
+     * POCOR-9481
+     *
+     * @param array $attributes External data source attributes
+     * @param string $noData JSON string for empty data response
+     * @param string $identityNumber National Identification Number (NIN)
+     * @param string|null $dateOfBirth (Not required for Seychelles but kept for consistency)
+     * @return array
+     * @throws \Exception
+     *
+     */
+    private function getSeychellesData(array $attributes, string $noData, string $identityNumber, ?string $dateOfBirth = null): array
+    {
+        $responseData = json_decode($noData, true);
+//        Log::debug(print_r([__FUNCTION__ . ' ATTR' => $attributes], true));
+
+        // Basic config
+        $clientId  = $attributes['client_id'];
+        $secret    = $attributes['client_secret'];
+        $tokenUri  = rtrim($attributes['token_uri'], '/');
+        $apiUrl    = rtrim($attributes['api_url'], '/');
+        $grantType = $attributes['grant_type'];
+        $scopes    = $attributes['scopes'];
+
+        // Field mappings (normalized)
+        $mapFirst       = strtolower(trim($attributes['first_name_mapping']     ?? 'givennames'));
+        $mapLast        = strtolower(trim($attributes['last_name_mapping']      ?? 'presentsurname'));
+        $mapFull        = strtolower(trim($attributes['full_name_mapping']      ?? 'fullname'));
+        $mapDob         = strtolower(trim($attributes['date_of_birth_mapping']  ?? 'dob'));
+        $mapGender      = strtolower(trim($attributes['gender_mapping']         ?? 'sex'));
+        $mapNationality = strtolower(trim($attributes['nationality_mapping']    ?? 'nationality'));
+
+        // ------------------------------------------------------------
+        // TOKEN REQUEST
+        // ------------------------------------------------------------
+        $http = new \Cake\Http\Client();
+
+        $tokenRequestBody = [
+            'grant_type'    => $grantType,
+            'client_id'     => $clientId,
+            'client_secret' => $secret,
+            'scope'         => $scopes
+        ];
+
+        $tokenResponse = $http->post($tokenUri, $tokenRequestBody, [
+            'headers' => ['Content-Type' => 'application/x-www-form-urlencoded']
+        ]);
+
+        $decodedToken = $tokenResponse->getJson();
+//        Log::debug(print_r(['SeychellesTokenRaw' => $decodedToken], true));
+
+        if (!$tokenResponse->isOk() || empty($decodedToken['access_token'])) {
+            return $responseData;
+        }
+
+        $accessToken = $decodedToken['access_token'];
+
+        // ------------------------------------------------------------
+        // FETCH USER DATA
+        // ------------------------------------------------------------
+        $ninEndpoint = $apiUrl . "/" . $identityNumber;
+
+        $userResponse = $http->get($ninEndpoint, [], [
+            'headers' => ['Authorization' => "Bearer {$accessToken}", 'Accept' => 'application/json']
+        ]);
+
+        $payload = $userResponse->getJson();
+//        Log::debug(print_r(['SeychellesUserRaw' => $payload], true));
+
+        $record = $payload['record'] ?? $payload;
+        if (!$userResponse->isOk() || empty($record)) {
+            return $responseData;
+        }
+
+        $raw = $this->normalizeKeys($record);
+
+        // ------------------------------------------------------------
+        // NORMALIZED RESULT
+        // ------------------------------------------------------------
+        $mapped = [
+            'identity_number' => $identityNumber,
+            'first_name'      => $raw[$mapFirst] ?? '',
+            'last_name'       => $raw[$mapLast] ?? '',
+            'full_name'       => $raw[$mapFull] ?? '',
+            'date_of_birth'   => isset($raw[$mapDob]) ? substr($raw[$mapDob], 0, 10) : '',
+            'gender'          => $raw[$mapGender] ?? '',
+            'nationality'     => $raw[$mapNationality] ?? ''
+        ];
+
+        // Generate full_name if missing
+        if (empty($mapped['full_name'])) {
+            $mapped['full_name'] = trim(($mapped['first_name'] ?? '') . ' ' . ($mapped['last_name'] ?? ''));
+        }
+
+        // Add gender_id
+        $mapped['gender_id'] = $this->matchGenderId($mapped['gender']);
+
+        // Add nationality_id
+        $mapped['nationality_id'] = $this->matchOrCreateNationalityId($mapped['nationality']);
+
+        // Optional extras
+        if (isset($raw['postaladdress1'])) {
+            $mapped['address'] = $raw['postaladdress1'];
+        }
+        if (isset($raw['district'])) {
+            $mapped['district'] = $raw['district'];
+        }
+
+//        Log::debug(print_r(['SeychellesMapped' => $mapped], true));
+
+        return [
+            'data'  => [$mapped],
+            'total' => 1
+        ];
+    }
+
+    private function normalizeKeys(array $arr): array
+    {
+        $normalized = [];
+        foreach ($arr as $key => $value) {
+            $normalized[strtolower($key)] = $value;
+        }
+        return $normalized;
+    }
+
     //POCOR-5673 starts
 
     /**
@@ -2048,7 +2277,7 @@ class DirectoriesController extends AppController
      * @param string $identityNumber Identity number for the search
      * @return array Data fetched from UNHCR API or no data message
      * @throws \Exception If there is an error during the data fetching process
-     * @author Khindol Madraimov
+     *
      */
     private function getOECoreData(array $attributes, string $noData, string $identityNumber): array
     {
@@ -2129,7 +2358,7 @@ class DirectoriesController extends AppController
      * @param string|null $id Optional ID for specific record search
      * @return array Data fetched from external source or no data message
      * @throws \Exception If there is an error during the data fetching process
-     * @author Khindol Madraimov
+     *
      */
     private function getTokenedData($attributes, $identityNumber, $noData, $id = null): array
     {
@@ -2201,7 +2430,7 @@ class DirectoriesController extends AppController
      * Retrieves and returns contact types with their options. POCOR-8231
      *
      * @return \Cake\Http\Response|null
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public function getContactType(): ?Response
     {
@@ -2235,7 +2464,7 @@ class DirectoriesController extends AppController
 
     public function getRedirectToGuardian()
     {
-        $config_items = TableRegistry::get('Configuration.ConfigItems');
+        $config_items = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $config_items_result = $config_items
             ->find()
             ->where(['code' => 'RedirectToGuardian'])

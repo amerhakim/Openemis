@@ -6,9 +6,7 @@ use Cake\ORM\Behavior;
 use Cake\ORM\Entity;
 use Cake\ORM\TableRegistry;
 use Cake\Network\Request;
-use Cake\Event\Event;
-use Cake\Filesystem\Folder;
-use Cake\Filesystem\File;
+use Cake\Event\EventInterface;
 use Cake\Utility\Hash;
 use Cake\Utility\Inflector;
 use Cake\Collection\Collection;
@@ -21,6 +19,9 @@ use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Worksheet\MemoryDrawing;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use Cake\ORM\Table;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
+use PhpOffice\PhpSpreadsheet\Worksheet\Drawing;
 
 class StaffExcelReportBehavior extends Behavior
 {
@@ -64,8 +65,8 @@ class StaffExcelReportBehavior extends Behavior
             $this->getConfig('filename', $model->getAlias());
         }
 
-        new Folder($folder, true, 0777);
-        new Folder($subfolder, true, 0777);
+        @mkdir($folder, 0777, true);
+        @mkdir($subfolder, 0777, true);
     }
 
     public function implementedEvents(): array
@@ -76,7 +77,7 @@ class StaffExcelReportBehavior extends Behavior
         return $events;
     }
 
-    public function onGetExcelTemplateVars(Event $event, ArrayObject $extra)
+    public function onGetExcelTemplateVars(EventInterface $event, ArrayObject $extra)
     {
         $model = $this->_table;
 
@@ -92,7 +93,7 @@ class StaffExcelReportBehavior extends Behavior
         die;
     }
 
-    public function onRenderExcelTemplate(Event $event, ArrayObject $extra)
+    public function onRenderExcelTemplate(EventInterface $event, ArrayObject $extra)
     {
         ini_set('max_execution_time', 180);
         $this->renderExcelTemplate($extra);
@@ -114,10 +115,9 @@ class StaffExcelReportBehavior extends Behavior
 
         $extra['vars'] = $this->getVars($params, $extra);
 
-
         $extra['file'] = $this->getConfig('filename') . '_' . date('Ymd') . 'T' . date('His') . '.' . $format;
         $extra['path'] = WWW_ROOT . $this->getConfig('folder') . DS . $this->getConfig('subfolder') . DS;
-
+        Log::debug($extra['file']);
         $temppath = tempnam($extra['path'], $this->getConfig('filename') . '_');
         $extra['file_path'] = $temppath;
 
@@ -126,7 +126,6 @@ class StaffExcelReportBehavior extends Behavior
         $this->generateExcel($objSpreadsheet, $extra);
 
         Log::write('debug', 'StaffExcelReportBehavior >>> renderExcelTemplate');
-
 
         $this->saveFile($objSpreadsheet, $temppath, $format, $params['staff_id']);
 
@@ -150,7 +149,7 @@ class StaffExcelReportBehavior extends Behavior
 			$pdfFilePath = WWW_ROOT . $this->getConfig('folder') . DS . $this->getConfig('subfolder') . DS . $this->getConfig('filename') . '_' . $params['staff_id'].'.txt';
             $pdfFileContent = file_get_contents($pdfFilePath);
 
-			$StaffReportCards = TableRegistry::get('Institution.StaffReportCards');
+			$StaffReportCards = TableRegistry::getTableLocator()->get('Institution.StaffReportCards');
 			// save Pdf file
 			$StaffReportCards->updateAll([
 				'file_content_pdf' => $pdfFileContent
@@ -160,10 +159,8 @@ class StaffExcelReportBehavior extends Behavior
         }
 
 		if ($this->getConfig('download')) {
-            $tempfile = new File($temppath);
-            $tempinfo = $tempfile->info();
-            $tempcontent = $tempfile->read();
-            $tempfile->close();
+            $tempcontent = file_get_contents($temppath);
+            $tempinfo = ['filesize' => strlen($tempcontent)];
 
             $this->downloadFile($tempcontent, $extra['file'], $tempinfo['filesize']);
         }
@@ -186,7 +183,7 @@ class StaffExcelReportBehavior extends Behavior
             $recordId = $model->getQueryString($this->getConfig('templateTableKey'));
         }
 
-        $Table = TableRegistry::get($this->getConfig('templateTable'));
+        $Table = TableRegistry::getTableLocator()->get($this->getConfig('templateTable'));
 
         if (empty($recordId)) {
             $objSpreadsheet = new Spreadsheet();
@@ -196,23 +193,31 @@ class StaffExcelReportBehavior extends Behavior
 
             if ($entity->has('excel_template_name')) {
                 $file = $this->getFile($entity->excel_template);
+                //Log::debug('@StaffExcelReportBehavior::loadExcelTemplate template_name=' . $entity->excel_template_name . ' blob_size=' . strlen($file) . ' path=' . $extra['path']); //[TEMP-LOG]
 
                 // Create a temporary file
                 $filepath = tempnam($extra['path'], $this->getConfig('filename') . '_Template_');
                 $extra['tmp_file_path'] = $filepath;
+                //Log::debug('@StaffExcelReportBehavior::loadExcelTemplate tempnam returned: ' . var_export($filepath, true)); //[TEMP-LOG]
 
-                $excelTemplate = new File($filepath, true, 0777);
-                $excelTemplate->write($file);
-                $excelTemplate->close();
+                $written = file_put_contents($filepath, $file);
+                //Log::debug('@StaffExcelReportBehavior::loadExcelTemplate file_put_contents wrote ' . var_export($written, true) . ' bytes, file_exists=' . (file_exists($filepath) ? 'YES' : 'NO') . ' filesize=' . ($filepath ? filesize($filepath) : 'N/A')); //[TEMP-LOG]
+
+                // Bake image transparency into the template via Laravel artisan
+                $artisanOutput = [];
+                exec(PHP_BINARY . ' ' . escapeshellarg(ROOT . DS . 'api' . DS . 'artisan') . ' reportcards:fix-transparency ' . escapeshellarg($filepath) . ' 2>&1', $artisanOutput);
+                //Log::debug('@StaffExcelReportBehavior::loadExcelTemplate artisan fix-transparency output: ' . implode(' | ', $artisanOutput)); //[TEMP-LOG]
                 // End create a temporary file
                 try {
                     // Read back from same temporary file
                     $inputFileType = IOFactory::identify($filepath);
+                    //Log::debug('@StaffExcelReportBehavior::loadExcelTemplate identified type=' . $inputFileType); //[TEMP-LOG]
                     $objReader = IOFactory::createReader($inputFileType);
                     $objSpreadsheet = $objReader->load($filepath);
                     // End read back from same temporary file
-                } catch(Exception $e) {
-                    Log::write('debug', $e->getMessage());
+                } catch(\Exception $e) { //POCOR-9598: was missing backslash — unqualified Exception in this namespace never matched
+                    Log::error('@StaffExcelReportBehavior::loadExcelTemplate FAILED: ' . $e->getMessage());
+                    throw $e; //POCOR-9598: re-throw so GenerateProfileCommandBase can mark the record FAILED
                 }
             }
         }
@@ -261,12 +266,28 @@ class StaffExcelReportBehavior extends Behavior
 
             case 'date':
                 if (!is_null($format) && !empty($cellValue)) {
+                    if (is_string($cellValue)) { //POCOR-9598: guard against plain string from Hash::extract
+                        try {
+                            $cellValue = new \DateTime($cellValue);
+                        } catch (\Exception $e) {
+                            $cellValue = '';
+                            break;
+                        }
+                    }
                     $cellValue = $cellValue->format($format);
                 }
                 break;
 
             case 'time':
                 if (!is_null($format) && !empty($cellValue)) {
+                    if (is_string($cellValue)) { //POCOR-9598: guard against plain string from Hash::extract
+                        try {
+                            $cellValue = new \DateTime($cellValue);
+                        } catch (\Exception $e) {
+                            $cellValue = '';
+                            break;
+                        }
+                    }
                     $cellValue = $cellValue->format($format);
                 }
                 break;
@@ -330,63 +351,31 @@ class StaffExcelReportBehavior extends Behavior
         $objWorksheet->getCell($cellCoordinate)->setValue($cellValue);
     }
 
-    public function renderImage($objSpreadsheet, $objWorksheet, $objCell, $cellCoordinate, $imagePath, $attr, $extra)
-    {
-        $imageWidth = $attr['imageWidth'];
-        $imageMarginLeft = $attr['imageMarginLeft'];
-        $imageMarginTop = $attr['imageMarginTop'];
+    public function renderImage(
+        Spreadsheet $objSpreadsheet,
+        Worksheet $objWorksheet,
+                    $objCell,
+        string $cellCoordinate,
+        ?string $imagePath,
+        array $attr,
+        array|ArrayObject $extra = []
+    ): void {
+        $imageWidth      = (int)($attr['imageWidth']      ?? 120);
+        $imageMarginLeft = (int)($attr['imageMarginLeft'] ?? 0);
+        $imageMarginTop  = (int)($attr['imageMarginTop']  ?? 0);
 
-        $objDrawing = new MemoryDrawing();
-
-        if (!isset($extra['image_resource']) && $imagePath) {
-            if (!file_exists($imagePath)) {
-                throw new \Exception("Image file does not exist: $imagePath");
-            }
-
-            switch ($attr['mime_type']) {
-                case 'image/png':
-                    $imageResource = imagecreatefrompng($imagePath);
-                    if ($imageResource === false) {
-                        throw new \Exception("Failed to create image from PNG: $imagePath");
-                    }
-                    $objDrawing->setMimeType(MemoryDrawing::MIMETYPE_PNG);
-                    $objDrawing->setRenderingFunction(MemoryDrawing::RENDERING_PNG);
-                    break;
-                case 'image/jpeg':
-                    $imageResource = imagecreatefromjpeg($imagePath);
-                    if ($imageResource === false) {
-                        throw new \Exception("Failed to create image from JPEG: $imagePath");
-                    }
-                    $objDrawing->setMimeType(MemoryDrawing::MIMETYPE_JPEG);
-                    $objDrawing->setRenderingFunction(MemoryDrawing::RENDERING_JPEG);
-                    break;
-                case 'image/gif':
-                    $imageResource = imagecreatefromgif($imagePath);
-                    if ($imageResource === false) {
-                        throw new \Exception("Failed to create image from GIF: $imagePath");
-                    }
-                    $objDrawing->setMimeType(MemoryDrawing::MIMETYPE_GIF);
-                    $objDrawing->setRenderingFunction(MemoryDrawing::RENDERING_GIF);
-                    break;
-                default:
-                    throw new \Exception("Unsupported image type: " . $attr['mime_type']);
-            }
-
-            $extra['image_resource'] = $imageResource;
+        if (!$imagePath || !is_file($imagePath) || !is_readable($imagePath)) {
+            Log::warning('renderImage: missing or unreadable image: ' . (string)$imagePath);
+            return;
         }
 
-        if (isset($extra['image_resource']) && is_resource($extra['image_resource'])) {
-            // Retain transparency on png/gif files
-            imageAlphaBlending($extra['image_resource'], true);
-            imageSaveAlpha($extra['image_resource'], true);
-
-            $objDrawing->setImageResource($extra['image_resource']);
-            $objDrawing->setWidth($imageWidth);
-            $objDrawing->setCoordinates($cellCoordinate);
-            $objDrawing->setOffsetX($imageMarginLeft);
-            $objDrawing->setOffsetY($imageMarginTop);
-            $objDrawing->setWorksheet($objSpreadsheet->getActiveSheet());
-        }
+        $drawing = new Drawing();
+        $drawing->setPath($imagePath);                 // auto-detects type (png/jpg/gif)
+        $drawing->setCoordinates($cellCoordinate);
+        $drawing->setOffsetX($imageMarginLeft);
+        $drawing->setOffsetY($imageMarginTop);
+        $drawing->setWidth($imageWidth);               // keep aspect by default
+        $drawing->setWorksheet($objWorksheet);         // use the sheet we were given
     }
 
     //POCOR-8551
@@ -397,29 +386,37 @@ class StaffExcelReportBehavior extends Behavior
         $imageMarginTop = $attr['imageMarginTop'];
 
         $objDrawing = new MemoryDrawing();
-
+        $imageResource = null;
         if (!isset($extra['image_resource']) && $imagePath) {
             switch ($attr['mime_type']) {
                 case 'image/png':
-                    $imageResource = imagecreatefrompng($imagePath);
-                    $objDrawing->setMimeType(MemoryDrawing::MIMETYPE_PNG);
-                    $objDrawing->setRenderingFunction(MemoryDrawing::RENDERING_PNG);
+                    if (function_exists('imagecreatefrompng')) {
+                        $imageResource = imagecreatefrompng($imagePath);
+                        $objDrawing->setMimeType(MemoryDrawing::MIMETYPE_PNG);
+                        $objDrawing->setRenderingFunction(MemoryDrawing::RENDERING_PNG);
+                    }
                     break;
                 case 'image/jpeg':
-                    $imageResource = imagecreatefromjpeg($imagePath);
-                    $objDrawing->setMimeType(MemoryDrawing::MIMETYPE_JPEG);
-                    $objDrawing->setRenderingFunction(MemoryDrawing::RENDERING_JPEG);
+                    if (function_exists('imagecreatefromjpeg')) {
+                        $imageResource = imagecreatefromjpeg($imagePath);
+                        $objDrawing->setMimeType(MemoryDrawing::MIMETYPE_JPEG);
+                        $objDrawing->setRenderingFunction(MemoryDrawing::RENDERING_JPEG);
+                    }
                     break;
                 case 'image/gif':
-                    $imageResource = imagecreatefromgif($imagePath);
-                    $objDrawing->setMimeType(MemoryDrawing::MIMETYPE_GIF);
-                    $objDrawing->setRenderingFunction(MemoryDrawing::RENDERING_GIF);
+                    if (function_exists('imagecreatefromgif')) {
+                        $imageResource = imagecreatefromgif($imagePath);
+                        $objDrawing->setMimeType(MemoryDrawing::MIMETYPE_GIF);
+                        $objDrawing->setRenderingFunction(MemoryDrawing::RENDERING_GIF);
+                    }
                     break;
                 default:
-                    $imageResource = '';
+                    $imageResource = null;
                     break;
             }
-            $extra['image_resource'] = $imageResource;
+            if ($imageResource) {
+                $extra['image_resource'] = $imageResource;
+            }
         }
 
         if (isset($extra['image_resource'])) {
@@ -443,6 +440,7 @@ class StaffExcelReportBehavior extends Behavior
 
         if ($format == 'pdf') {
             $this->savePDF($objSpreadsheet, $filepath, $staff_id);
+            return;
         } else {
 			// pdf
 			if(!empty($staff_id)) {
@@ -476,8 +474,9 @@ class StaffExcelReportBehavior extends Behavior
 
     public function deleteFile($filepath)
     {
-        $file = new File($filepath);
-        $file->delete();
+        if (file_exists($filepath)) {
+            unlink($filepath);
+        }
     }
 
     public function getParams($controller)
@@ -1414,6 +1413,8 @@ class StaffExcelReportBehavior extends Behavior
         $data = Hash::extract($extra['vars'], $attr['displayValue']);
         $imageContent = current($data);
         //for staff photo
+        $tempImagePath = ROOT . DS . 'plugins' . DS . 'ReportCard' . DS . 'webroot' . DS . 'img' . DS . 'openemis_logo.png';
+
         if ($attr['displayValue'] == 'StaffUsers.photo_content' ) {
             if (is_resource($imageContent)) {
                 $institutionId = Hash::extract($extra['vars'], 'Institutions.id');

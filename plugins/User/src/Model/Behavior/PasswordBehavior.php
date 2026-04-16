@@ -8,7 +8,7 @@ use Cake\ORM\Entity;
 use Cake\ORM\Query;
 use Cake\ORM\Behavior;
 use Cake\ORM\TableRegistry;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Network\Request;
 use Cake\Validation\Validator;
 
@@ -31,8 +31,8 @@ class PasswordBehavior extends Behavior {
         $this->createRetype = (isset($config['createRetype']))? $config['createRetype']: $this->createRetype;
     }
 
-    public function buildValidator(Event $event, Validator $validator, $name) {
-        $ConfigItems = TableRegistry::get('Configuration.ConfigItems');
+    public function buildValidator(EventInterface $event, Validator $validator, $name) {
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
 
         $passwordMinLength = $ConfigItems->value('password_min_length');
         $passwordHasUppercase = $ConfigItems->value('password_has_uppercase');
@@ -40,7 +40,8 @@ class PasswordBehavior extends Behavior {
         $passwordHasNumber = $ConfigItems->value('password_has_number');
         $passwordHasNonAlpha = $ConfigItems->value('password_has_non_alpha');
 
-        $validator->setProvider('custom', $this);
+        //$validator->setProvider('custom', $this);
+        $validator->setProvider('custom', $event->getSubject());//POCOR-9271
         //POCOR-8609
 
         $validator = $validator
@@ -128,11 +129,11 @@ class PasswordBehavior extends Behavior {
     }
 
     public static function checkUserPassword($field, $model, array $globalData) {
-        $Users = TableRegistry::get('User.Users');
+        $Users = TableRegistry::getTableLocator()->get('User.Users');
         return ((new DefaultPasswordHasher)->check($field, $model->get($model->Auth->user('id'))->password));
     }
 
-    public function beforeSave(Event $event, Entity $entity, ArrayObject $options) {
+    public function beforeSave(EventInterface $event, Entity $entity, ArrayObject $options) {
         if ($this->checkOwnPassword) {
             $entity->password = $entity->{$this->targetField};
         }

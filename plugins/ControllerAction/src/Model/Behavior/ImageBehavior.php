@@ -5,7 +5,7 @@ use ArrayObject;
 use Cake\ORM\Table;
 use Cake\ORM\Entity;
 use Cake\ORM\Behavior;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Log\Log;
 use Cake\Core\Configure;
 use Cake\Network\Exception\NotFoundException;
@@ -20,7 +20,7 @@ class ImageBehavior extends Behavior
         return $events;
     }
 
-    public function image(Event $mainEvent, ArrayObject $extra)
+    public function image(EventInterface $mainEvent, ArrayObject $extra)
     {
         $model = $this->_table;
         $ids = $model->paramsDecode($model->paramsPass(0));
@@ -70,7 +70,13 @@ class ImageBehavior extends Behavior
 
         if (is_resource($phpResourceFile)) {
             if ($base64Format) {
-                $model->controller->response->body(base64_encode(stream_get_contents($phpResourceFile)));
+                if ($model->controller->response) { //POCOR-9440 REMOVE ANNOING JS ERRORS
+                    try {
+                        $model->controller->response->body(base64_encode(stream_get_contents($phpResourceFile)));
+                    } catch (\Exception $exception) {
+                        Log::error($exception->getMessage());
+                    }
+                }
             } else {
                 if ($model->controller->response) { //POCOR-8080 REMOVE ANNOING JS ERRORS
                     $model->controller->response->type('jpg');

@@ -4,7 +4,7 @@ namespace Report\Model\Table;
 use ArrayObject;
 use Cake\ORM\Entity;
 use Cake\ORM\Query;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Network\Request;
 use App\Model\Table\AppTable;
 use App\Model\Traits\OptionsTrait;
@@ -22,7 +22,7 @@ class StaffDutiesTable extends AppTable  {
 		$this->addBehavior('Report.InstitutionSecurity');
 	}
 
-	public function onExcelBeforeQuery(Event $event, ArrayObject $settings, Query $query) 
+	public function onExcelBeforeQuery(EventInterface $event, ArrayObject $settings, Query $query) 
     {
         $requestData = json_decode($settings['process']['params']);
         $academicPeriodId = $requestData->academic_period_id;
@@ -39,8 +39,9 @@ class StaffDutiesTable extends AppTable  {
             $conditions['Institutions.area_id'] = $areaId; 
         }
         
-		$staffDuties = TableRegistry::get('Institution.StaffDuties');
-	
+		$staffDuties = TableRegistry::getTableLocator()->get('Institution.StaffDuties');
+		$staffDutiesAlias = 'StaffDutyTypes'; // unique alias to avoid "Not unique table/alias: StaffDuties" (main table is already StaffDuties)
+
          $query
             ->select([
                 'institution_code' => 'Institutions.code',
@@ -54,7 +55,7 @@ class StaffDutiesTable extends AppTable  {
                 ]),
 				'contact_value' => 'Contacts.value',
 				'contact_type' => 'ContactTypes.name',
-				'staff_duties_name' => $staffDuties->getAlias().'.name',
+				'staff_duties_name' => $staffDutiesAlias . '.name',
              ])
              ->leftJoin(['Users' => 'security_users'], [
                             $this->aliasfield('staff_id') . ' = '.'Users.id'
@@ -65,8 +66,8 @@ class StaffDutiesTable extends AppTable  {
             ->leftJoin(['AcademicPeriods' => 'academic_periods'], [
                            $this->aliasfield('academic_period_id') . ' = AcademicPeriods.id'
                         ])
-			->leftJoin([$staffDuties->getAlias() => $staffDuties->getTable()], [
-						   $this->aliasField('staff_duties_id = ') . $staffDuties->aliasField('id')
+			->leftJoin([$staffDutiesAlias => $staffDuties->getTable()], [
+						   $this->aliasField('staff_duties_id = ') . $staffDutiesAlias . '.id'
                         ])
 			->leftJoin(['Contacts' => 'user_contacts'], [
                            'Users.id = Contacts.security_user_id',
@@ -83,12 +84,12 @@ class StaffDutiesTable extends AppTable  {
 			]);
     }
 
-	public function onUpdateFieldFeature(Event $event, array $attr, $action, Request $request) {
+	public function onUpdateFieldFeature(EventInterface $event, array $attr, $action, Request $request) {
 		$attr['options'] = $this->controller->getFeatureOptions('Institutions');
 		return $attr;
 	}
 
-	 public function onExcelUpdateFields(Event $event, ArrayObject $settings, $fields) 
+	 public function onExcelUpdateFields(EventInterface $event, ArrayObject $settings, $fields) 
     {   
          $cloneFields = $fields->getArrayCopy();
 

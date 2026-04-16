@@ -6,16 +6,17 @@ use Cake\ORM\Query;
 use Cake\ORM\Entity;
 use Cake\ORM\Table;
 use Cake\ORM\TableRegistry;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use App\Model\Table\ControllerActionTable;
 
 class InstitutionReportCardsTable extends ControllerActionTable
 {
-     // for status
-     CONST NEW_REPORT = 1;
-     CONST IN_PROGRESS = 2;
-     CONST GENERATED = 3;
-     CONST PUBLISHED = 4;
+    // for status
+    CONST NEW_REPORT = 1;
+    CONST IN_PROGRESS = 2;
+    CONST GENERATED = 3;
+    CONST PUBLISHED = 4;
+    CONST FAILED = 5; //POCOR-9598: Failed status for stuck-in-progress profiles
 
     public function initialize(array $config): void
     {

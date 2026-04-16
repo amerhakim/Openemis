@@ -6,7 +6,7 @@ use ArrayObject;
 use Cake\ORM\Query;
 use Cake\ORM\Entity;
 use Cake\ORM\TableRegistry;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Network\Request;
 use Cake\Collection\Collection;
 use Cake\Validation\Validator;
@@ -63,7 +63,7 @@ class AssessmentItemsTable extends AppTable
         return $events;
     }
 
-    public function isAuthorized(Event $event, $scope, $action, $extra)
+    public function isAuthorized(EventInterface $event, $scope, $action, $extra)
     {
         if ($action == 'index' || $action == 'view') {
             // check for the user permission to view here
@@ -96,7 +96,7 @@ class AssessmentItemsTable extends AppTable
 
     public function populateAssessmentItemsArray($gradeId)
     {
-        $EducationGradesSubjects = TableRegistry::get('Education.EducationGradesSubjects');
+        $EducationGradesSubjects = TableRegistry::getTableLocator()->get('Education.EducationGradesSubjects');
         $gradeSubjects = $EducationGradesSubjects->find()
             ->contain('EducationSubjects')
             ->where([$EducationGradesSubjects->aliasField('education_grade_id') => $gradeId])
@@ -153,12 +153,12 @@ class AssessmentItemsTable extends AppTable
         $data = json_decode($newVaridable);
         $institutionId = $data->institution_id;
         $academinPeriod = $data->academic_period_id;
-        $ClassSubjects = TableRegistry::get('Institution.InstitutionClassSubjects');
-        $InstitutionSubjects = TableRegistry::get('Institution.InstitutionSubjects');
-        $educationSubject = TableRegistry::get('Education.EducationSubjects');
+        $ClassSubjects = TableRegistry::getTableLocator()->get('Institution.InstitutionClassSubjects');
+        $InstitutionSubjects = TableRegistry::getTableLocator()->get('Institution.InstitutionSubjects');
+        $educationSubject = TableRegistry::getTableLocator()->get('Education.EducationSubjects');
         $assessmentId = $options['assessment_id'];
         $classId = $options['class_id'];
-        $staffSubject = TableRegistry::get('Institution.InstitutionSubjectStaff');
+        $staffSubject = TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStaff');
 
         if (isset($options['class_id']) && isset($options['staff_id'])) {
             $classId = $options['class_id'];
@@ -202,8 +202,8 @@ class AssessmentItemsTable extends AppTable
 
     public function findAssessmentItemsInClass(Query $query, array $options)
     {
-        $ClassSubjects = TableRegistry::get('Institution.InstitutionClassSubjects');
-        $InstitutionSubjects = TableRegistry::get('Institution.InstitutionSubjects');
+        $ClassSubjects = TableRegistry::getTableLocator()->get('Institution.InstitutionClassSubjects');
+        $InstitutionSubjects = TableRegistry::getTableLocator()->get('Institution.InstitutionSubjects');
         $assessmentId = $options['assessment_id'];
         $classId = $options['class_id'];
 
@@ -237,6 +237,119 @@ class AssessmentItemsTable extends AppTable
         $EducationSubject = TableRegistry::get('Education.EducationSubjects');
         $Assessments = TableRegistry::get('Assessment.Assessments');
         $InstitutionSubjectStaff = TableRegistry::get('Institution.InstitutionSubjectStaff');
+        $isHomeRoomTeacherOrSecondaryTeacher = 0;
+
+        //POCOR-9487[START]
+        //Check for Homeroom/Secondary teacher
+        $InstitutionClasses = TableRegistry::get('Institution.InstitutionClasses');
+        $InstitutionClassesSecondaryStaff = TableRegistry::get('Institution.InstitutionClassesSecondaryStaff');
+        $InstitutionClassesData = $InstitutionClasses->find()
+                                ->where([$InstitutionClasses->aliasField('id') => $class_id,
+                                    $InstitutionClasses->aliasField('staff_id') => $logged_in_user_id
+                                    ])
+                                ->toArray();
+
+        $InstitutionClassesSecondaryStaffData = $InstitutionClassesSecondaryStaff->find()
+                                ->where([$InstitutionClassesSecondaryStaff->aliasField('institution_class_id') => $class_id,
+                                    $InstitutionClassesSecondaryStaff->aliasField('secondary_staff_id') => $logged_in_user_id
+                                    ])
+                                ->toArray();
+        if(!empty($InstitutionClassesData) || !empty($InstitutionClassesSecondaryStaffData)){
+            $isHomeRoomTeacherOrSecondaryTeacher = 1;
+        }
+        $securityFunctions = TableRegistry::getTableLocator()->get('Security.SecurityFunctions');
+        $securityFunctionsData = $securityFunctions
+            ->find()
+            ->select([
+                'SecurityFunctions.id'
+            ])
+            ->where([
+                'SecurityFunctions.name' => 'Assessments',
+                'SecurityFunctions.controller' => 'Institutions',
+                'SecurityFunctions.module' => 'Institutions',
+                'SecurityFunctions.category' => 'Students'
+            ])
+            ->first();
+        //POCOR-9491
+        $permission_id = $_SESSION['Permissions']['Institutions']['Institutions']['index'];
+        if(!empty($permission_id)){
+            $securityRoleFunctions =  TableRegistry::getTableLocator()->get('Security.SecurityRoleFunctions');
+
+            $securityRoleFunctionsData = $securityRoleFunctions
+            ->find('all')
+            ->where([
+                'SecurityRoleFunctions.security_function_id' => $securityFunctionsData->id,
+                'SecurityRoleFunctions.security_role_id IN' => $permission_id,
+            ])
+            ->toArray();
+        
+
+        $roleIds = array_map(function($entity) {
+        return $entity->security_role_id;
+        }, $securityRoleFunctionsData);
+
+        if(!empty($roleIds)){
+            $SecurityRoleTable = TableRegistry::get('Security.SecurityRoles');
+            $SecurityRoleTableData = $SecurityRoleTable
+            ->find('all')
+            ->where([
+                $SecurityRoleTable->aliasField('id IN ') => $roleIds
+            ])
+            ->toArray();
+        }
+
+        $hasPrincipal = 0;
+        $isEditable = 0;
+
+        foreach ($SecurityRoleTableData as $role) {
+            if ($role->code === 'PRINCIPAL') {
+                $hasPrincipal = 1;
+                $securityRoleFunctionsData1 = $securityRoleFunctions
+                ->find()
+                ->where([
+                'SecurityRoleFunctions.security_function_id' => $securityFunctionsData->id,
+                'SecurityRoleFunctions.security_role_id' => $role->id,
+                ])
+                ->first();
+                if($securityRoleFunctionsData1->_edit == 1){
+                    $isEditable = 1;
+                }
+            }
+        }
+        if($hasPrincipal == 1 &&  $isEditable == 1){
+            $isPrinciple = 1;
+        }
+        }
+        //POCOR-9491
+        
+        // $permission_id = $_SESSION['Permissions']['Institutions']['Institutions']['edit'];
+        // if(!empty($permission_id)){
+        //     $securityRoleFunctions =  TableRegistry::getTableLocator()->get('Security.SecurityRoleFunctions');
+
+        //     $securityRoleFunctionsData = $securityRoleFunctions
+        //     ->find()
+        //     ->where([
+        //         'SecurityRoleFunctions.security_function_id' => $securityFunctionsData->id,
+        //         'SecurityRoleFunctions.security_role_id IN' => $permission_id,
+        //     ])
+        //     ->first();
+        //     }
+        // if(!empty($securityRoleFunctionsData)){
+        //     $SecurityRoleTable = TableRegistry::get('Security.SecurityRoles');
+        //     $SecurityRoleTableData = $SecurityRoleTable
+        //     ->find()
+        //     ->where([
+        //         $SecurityRoleTable->aliasField('id') => $securityRoleFunctionsData->security_role_id
+        //     ])
+        //     ->first();
+        // }
+        // if ($SecurityRoleTableData->code == 'PRINCIPAL') {
+        //     if($securityRoleFunctionsData->_edit == 1){
+        //         $isPrinciple = 1;
+        //     }
+        // }
+        //POCOR-9487[END]
+
         $query
             ->select([
                 $this->aliasField('education_subject_id'),
@@ -247,41 +360,58 @@ class AssessmentItemsTable extends AppTable
                 $InstitutionSubjects->aliasField('education_subject_id'),
                 $InstitutionSubjects->aliasField('id'),
                 $InstitutionSubjects->aliasField('name'),
-                $EducationSubject->aliasField('id')
+                $EducationSubject->aliasField('id'),
+                $EducationSubject->aliasField('name'),
             ])
             ->contain('EducationSubjects')
-            /*POCOR-6183 Starts*/
             ->leftJoin([$Assessments->getAlias() => $Assessments->getTable()], [
                 $Assessments->aliasField('id = ') . $this->aliasField('assessment_id')
             ])
-            /*POCOR-6183 Ends*/
             ->innerJoin([$ClassSubjects->getAlias() => $ClassSubjects->getTable()], [
                 $ClassSubjects->aliasField('institution_class_id') => $class_id
             ])
             ->leftJoin([$InstitutionSubjects->getAlias() => $InstitutionSubjects->getTable()], [
                 $InstitutionSubjects->aliasField('id = ') . $ClassSubjects->aliasField('institution_subject_id'),
                 $InstitutionSubjects->aliasField('education_subject_id = ') . $this->aliasField('education_subject_id'),
-                $InstitutionSubjects->aliasField('education_grade_id = ') . $Assessments->aliasField('education_grade_id') //POCOR-6183
+                $InstitutionSubjects->aliasField('education_grade_id = ') . $Assessments->aliasField('education_grade_id')
             ])
             ->where([
                 $this->aliasField('assessment_id') => $assessment_id,
                 $InstitutionSubjects->aliasField('institution_id') => $institution_id,
                 $InstitutionSubjects->aliasField('academic_period_id') => $academic_period_id,
             ])
-            ->order(['EducationSubjects.order', 'EducationSubjects.code', 'EducationSubjects.name']);
+            // ->group([
+            //     $this->aliasField('education_subject_id'), //POCOR-9291
+            //     $EducationSubject->aliasField('id'),
+            //     $EducationSubject->aliasField('name')
+            // ])
+            ->group([
+                $InstitutionSubjects->aliasField('id'),  //POCOR-9468
+                $EducationSubject->aliasField('name')
+            ])
+            ->order([
+                'EducationSubjects.order',
+                'EducationSubjects.code',
+                'EducationSubjects.name'
+            ]);
+
         //POCOR-5999 starts
         $query
             ->formatResults(function (ResultSetInterface $results) use (
                 $InstitutionSubjectStaff,
                 $logged_in_user_id,
                 $super_admin,
-                $institution_id
+                $institution_id,
+                $isHomeRoomTeacherOrSecondaryTeacher,
+                $isPrinciple
             ) {
                 return $results->map(function ($row) use (
                     $InstitutionSubjectStaff,
                     $logged_in_user_id,
                     $super_admin,
-                    $institution_id
+                    $institution_id,
+                    $isHomeRoomTeacherOrSecondaryTeacher,
+                    $isPrinciple
                 ) {
                     $row['education_subject_id'] = $row->education_subject_id;
                     $row['id'] = $row->id;
@@ -319,6 +449,26 @@ class AssessmentItemsTable extends AppTable
                     $SecurityRoleFunTable = TableRegistry::get('Security.SecurityRoleFunctions');
                     $SecurityRoleTable = TableRegistry::get('Security.SecurityRoles');
                     $SecurityGroupTable=TableRegistry::get('Security.UserGroups');
+
+                    //POCOR-9487[START]
+                    //Get the dynamic value of security function
+                    $permissionModule = ['Assessments'];
+                    $categories = ['Students'];
+                    $SecurityFunctionsTbl = TableRegistry::get('Security.SecurityFunctions');
+                    $SecurityFunctions = $SecurityFunctionsTbl->find()
+                        ->select([$SecurityFunctionsTbl->aliasField('id')])
+                        ->where([
+                            $SecurityFunctionsTbl->aliasField('name IN') => $permissionModule,
+                            $SecurityFunctionsTbl->aliasField('category IN') => $categories,
+                        ])->enableHydration(false)->toArray();
+                    $funArr = [];
+                    if (!empty($SecurityFunctions)) {
+                        foreach ($SecurityFunctions as $funkey => $funval) {
+                            $funArr[$funkey] = $funval['id'];
+                        }
+                    }
+                    //POCOR-9487[END]
+
                     $securityGroupUserData = $SecurityGroupUsersTable->find('all')
                             ->select([$SecurityGroupUsersTable->aliasField('security_role_id'),
                                     'edit' => $SecurityRoleFunTable->aliasField('_edit'),
@@ -337,7 +487,7 @@ class AssessmentItemsTable extends AppTable
                                 [
                                     $SecurityRoleFunTable->aliasField('security_role_id = ') .
                                     $SecurityGroupUsersTable->aliasField('security_role_id'),
-                                    $SecurityRoleFunTable->aliasField('security_function_id') => 1015,
+                                    $SecurityRoleFunTable->aliasField('security_function_id IN') => $funArr,
                                     // $SecurityRoleFunTable->aliasField('_edit') => '1'
                                 ]
                             )
@@ -362,11 +512,33 @@ class AssessmentItemsTable extends AppTable
                     //POCOR-7551 end
 //                    $this->log($securityGroupUserEditAccessCount, 'debug');
                     if ($securityGroupUserEditAccessCount > 0) {
+                        //POCOR-9487[START]
+                        if($isHomeRoomTeacherOrSecondaryTeacher == 1){
+                            $row['is_editable'] = 1;
+                            return (array) $row;
+                        }
+
+                        else if($isPrinciple == 1){
+                            $row['is_editable'] = 1;
+                            return (array) $row;
+                        }
+                        else{
+                            if ($securityGroupUserEditAccessCount > 0) { //POCOR-9535
                                 $row['is_editable'] = 1;
-                                return (array) $row;
+                                return (array)$row;
                             } else {
                                 $row['is_editable'] = 0;
+                                return (array)$row;
                             }
+                        }
+                        //POCOR-9487[END]
+                    } else {
+                        if($isPrinciple == 1){
+                             $row['is_editable'] = 1;
+                        }else{
+                            $row['is_editable'] = 0;
+                        }
+                    }
                     //POCOR-7541 end
                     return (array) $row;
                 });
@@ -419,12 +591,12 @@ class AssessmentItemsTable extends AppTable
         // delete all AssessmentItemsGradingTypes by education_subject_id and assessment_id
     }
 
-    public function beforeSave(Event $event, Entity $entity, ArrayObject $options)
+    public function beforeSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         $entity['assessment_items'] = array();
     }
 
-    public function afterSave(Event $event, Entity $entity, ArrayObject $options)
+    public function afterSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         $entity['assessment_items'] = array();
     }

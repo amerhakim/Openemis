@@ -5,7 +5,7 @@ use ArrayObject;
 
 use Cake\ORM\Entity;
 use Cake\ORM\Query;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Network\Request;
 use Cake\ORM\TableRegistry;
 
@@ -28,7 +28,7 @@ class Uis6Table extends AppTable
         $this->addBehavior('Report.ReportList');
     }
 
-    public function onExcelBeforeStart(Event $event, ArrayObject $settings, ArrayObject $sheets)
+    public function onExcelBeforeStart(EventInterface $event, ArrayObject $settings, ArrayObject $sheets)
     {
         unset($sheets[0]);
         $uisTabsData = $this->uisTabsData;
@@ -42,7 +42,7 @@ class Uis6Table extends AppTable
 
         
     }
-    public function onExcelUpdateFields(Event $event, ArrayObject $settings, ArrayObject $fields)
+    public function onExcelUpdateFields(EventInterface $event, ArrayObject $settings, ArrayObject $fields)
     {
         $sheetData = $settings['sheet']['sheetData'];
         $UISType = $sheetData['uis_tabs_type'];
@@ -72,13 +72,13 @@ class Uis6Table extends AppTable
     }
 
 
-    public function onExcelBeforeQuery(Event $event, ArrayObject $settings, Query $query)
+    public function onExcelBeforeQuery(EventInterface $event, ArrayObject $settings, Query $query)
     {
         $sheetData = $settings['sheet']['sheetData'];
         $uisType = $sheetData['uis_tabs_type'];
-        $areaAdministratives = TableRegistry::get('Area.AreaAdministrativesTable');
-        $institutions = TableRegistry::get('Instituion.Institutions');
-        $area = TableRegistry::get('Area.Areas');
+        $areaAdministratives = TableRegistry::getTableLocator()->get('Area.AreaAdministrativesTable');
+        $institutions = TableRegistry::getTableLocator()->get('Instituion.Institutions');
+        $area = TableRegistry::getTableLocator()->get('Area.Areas');
         $reqData = json_decode($settings['process']['params'], true);
         $academic_period_id = $reqData['academic_period_id'];
         
@@ -88,7 +88,7 @@ class Uis6Table extends AppTable
         if ($uisType == 'UIS-A6')
         {
             
-            $SummaryGradeStatusGenders = TableRegistry::get('summary_grade_status_genders');
+            $SummaryGradeStatusGenders = TableRegistry::getTableLocator()->get('summary_grade_status_genders');
             $res = $query->select([
                 'academic_period_id3' => $this->aliasField('academic_period_id'),
                 'academic_period_name3' => $this->aliasField('academic_period_name'),
@@ -114,7 +114,7 @@ class Uis6Table extends AppTable
                 //'repeater_Student' => 'summary_grade_gender_ages.total_students', //should change
             ])
             
-            ->InnerJoin([$SummaryGradeStatusGenders->alias() => $SummaryGradeStatusGenders->table() ], [
+            ->InnerJoin([$SummaryGradeStatusGenders->getAlias() => $SummaryGradeStatusGenders->getTable() ], [
                 $this->aliasField('academic_period_id'). ' = ' . $SummaryGradeStatusGenders->aliasField('academic_period_id'),
                 $this->aliasField('education_system_id'). ' = ' . $SummaryGradeStatusGenders->aliasField('education_system_id'),
                 $this->aliasField('education_level_isced_id'). ' = ' . $SummaryGradeStatusGenders->aliasField('education_level_isced_id'),
@@ -129,12 +129,11 @@ class Uis6Table extends AppTable
 
             $query->formatResults(function ($results) {
                 return $results->map(function ($row)  { 
-                    $SummaryGradeStatusGenders1 = TableRegistry::get('summary_grade_status_genders');
-                    $SummaryGradeGenderAges = TableRegistry::get('summary_grade_gender_ages');
+                    $SummaryGradeStatusGenders1 = TableRegistry::getTableLocator()->get('summary_grade_status_genders');
+                    $SummaryGradeGenderAges = TableRegistry::getTableLocator()->get('summary_grade_gender_ages');
                
-                    $sumGradeData = $SummaryGradeStatusGenders1->find('all',['conditions'=>[
-                        'student_status_id' =>8,
-                        'academic_period_id' => $row->academic_period_id2,
+                    $sumGradeConditions = [
+                        'student_status_id' => 8,
                         'education_system_id' => $row->education_system_id,
                         'education_level_isced_id' => $row->education_level_isced_id,
                         'education_level_id' => $row->education_level_id,
@@ -142,7 +141,16 @@ class Uis6Table extends AppTable
                         'education_programme_id' => $row->education_programme_id,
                         'education_grade_id' => $row->education_grade_id,
                         'student_gender_id' => $row->student_gender_id,
-                        ]
+                    ];
+                    // Row has academic_period_id3 from select; avoid passing null (CakePHP requires IS/IS NOT for null)
+                    $academicPeriodId = $row->academic_period_id3 ?? null;
+                    if ($academicPeriodId !== null) {
+                        $sumGradeConditions['academic_period_id'] = $academicPeriodId;
+                    } else {
+                        $sumGradeConditions['academic_period_id IS'] = null;
+                    }
+                    $sumGradeData = $SummaryGradeStatusGenders1->find('all', [
+                        'conditions' => $sumGradeConditions
                     ])->count();
                     $row['repeater_Student1'] = $sumGradeData;
                     return $row;

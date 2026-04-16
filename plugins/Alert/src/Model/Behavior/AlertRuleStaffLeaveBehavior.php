@@ -8,14 +8,14 @@ use Alert\Model\Behavior\AlertRuleBehavior;
 use Cake\ORM\TableRegistry;
 use Cake\ORM\Entity;
 use Cake\Http\ServerRequest;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 
 class AlertRuleStaffLeaveBehavior extends AlertRuleBehavior
 {
     protected $_defaultConfig = [
         'feature' => 'StaffLeave',
             'name' => 'Staff Leave',
-            'method' => 'Email',
+            'method' => ['Email','SMS'], // POCOR-8286
             'threshold' => [
                 'value' => [
                     'type' => 'integer',
@@ -65,7 +65,7 @@ class AlertRuleStaffLeaveBehavior extends AlertRuleBehavior
                 '${institution.postal_code}' => 'Institution postal code.',
                 '${institution.contact_person}' => 'Institution contact person.',
                 '${institution.telephone}' => 'Institution telephone number.',
-                '${institution.fax}' => 'Institution fax number.',
+//                '${institution.fax}' => 'Institution fax number.',
                 '${institution.email}' => 'Institution email.',
                 '${institution.website}' => 'Institution website.',
         ]
@@ -76,28 +76,31 @@ class AlertRuleStaffLeaveBehavior extends AlertRuleBehavior
         parent::initialize($config);
     }
 
-    public function beforeMarshal(Event $event, ArrayObject $data, ArrayObject $options)
+    public function beforeMarshal(EventInterface $event, ArrayObject $data, ArrayObject $options)
     {
         $model = $this->_table;
         if (isset($data['feature']) && !empty($data['feature']) && $data['feature'] == $this->alertRule) {
             if (isset($data['submit']) && $data['submit'] == 'save') {
-                $validator = $model->validator();
+                // POCOR-8286 start
+                $validator = $model->getValidator();
                 $validator->add('value', [
                     'ruleRange' => [
                         'rule' => ['range', 1, 30],
                         'message' => __('Value must be within 1 to 30')
                     ]
                 ]);
+                $model->setValidator('forSave', $validator);
+                // POCOR-8286 end
             }
         }
     }
 
-    public function onStaffLeaveSetupFields(Event $event, Entity $entity)
+    public function onStaffLeaveSetupFields(EventInterface $event, Entity $entity)
     {
         $this->onAlertRuleSetupFields($event, $entity);
     }
 
-    public function onGetStaffLeaveThreshold(Event $event, Entity $entity)
+    public function onGetStaffLeaveThreshold(EventInterface $event, Entity $entity)
     {
         $thresholdData = json_decode($entity->threshold, true);
         return $thresholdData['value'];

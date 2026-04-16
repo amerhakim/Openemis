@@ -7,7 +7,7 @@ use Cake\ORM\Table;
 use Cake\ORM\TableRegistry;
 use Cake\ORM\Query;
 use Cake\Validation\Validator;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 
 use App\Model\Table\ControllerActionTable;
 use App\Model\Table\AppTable;
@@ -54,14 +54,18 @@ class InfrastructureUtilityInternetsTable extends ControllerActionTable
         ;
     }
 
-    public function beforeAction(Event $event, ArrayObject $extra)
+    public function beforeAction(EventInterface $event, ArrayObject $extra)
     {
         $modelAlias = 'InfrastructureUtilityInternets';
         $userType = '';
         $this->controller->changeUtilitiesHeader($this, $modelAlias, $userType);
+        //POCOR-9475 
+        $this->field('start_date',['visible' => false]);
+        $this->field('end_date',['visible' => false]);
+        $this->field('is_current',['visible' => false]);
     }
 
-    public function indexBeforeAction(Event $event, ArrayObject $extra)
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('utility_internet_type_id');
         $this->field('utility_internet_condition_id');
@@ -111,7 +115,7 @@ class InfrastructureUtilityInternetsTable extends ControllerActionTable
         }
         // End POCOR-5188
     }
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize=true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize=true)
     {
         switch ($field) {
             case 'comment':
@@ -139,7 +143,7 @@ class InfrastructureUtilityInternetsTable extends ControllerActionTable
         }
     }
 
-    public function indexBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function indexBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
         $query
         /* ->select([
@@ -147,15 +151,15 @@ class InfrastructureUtilityInternetsTable extends ControllerActionTable
             ELSE 'Non-Teaching' END AS internet_purpose
             FROM ".$this->table()." where  academic_period_id = ".$extra['selectedAcademicPeriodId'].")"
         ]) */
-        ->where([$this->aliasField('academic_period_id') => $extra['selectedAcademicPeriodId']])
+        ->where([$this->aliasField('academic_period_id') => $extra['selectedAcademicPeriodId'], $this->aliasField('is_current') => 1])
         ->orderDesc($this->aliasField('created'));
     }
-    public function onGetInternetPurpose(Event $event, Entity $entity)
+    public function onGetInternetPurpose(EventInterface $event, Entity $entity)
     {
         return $this->internetPurpose[$entity->internet_purpose];
     }
 
-    public function addEditBeforeAction(Event $event, ArrayObject $extra)
+    public function addEditBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $academicPeriodOptions = $this->AcademicPeriods->getYearList();
         $internetPurposeOptions = $this->getPurposeOptions();
@@ -178,7 +182,7 @@ class InfrastructureUtilityInternetsTable extends ControllerActionTable
         $this->field('utility_internet_bandwidth_id', ['attr' => ['label' => __('Bandwidth')]]);
     }
 
-    public function onExcelUpdateFields(Event $event, ArrayObject $settings, ArrayObject $fields)
+    public function onExcelUpdateFields(EventInterface $event, ArrayObject $settings, ArrayObject $fields)
     {
      
         $extraField[] = [
@@ -212,7 +216,7 @@ class InfrastructureUtilityInternetsTable extends ControllerActionTable
         $fields->exchangeArray($extraField);
     }
 
-    public function onExcelBeforeQuery(Event $event, ArrayObject $settings, Query $query)
+    public function onExcelBeforeQuery(EventInterface $event, ArrayObject $settings, Query $query)
     {
 		//$institutionId  = $this->Session->read('Institution.Institutions.id');
         $institutionId  = $this->getInstitutionID();
@@ -229,4 +233,127 @@ class InfrastructureUtilityInternetsTable extends ControllerActionTable
         ->where([$this->aliasField('academic_period_id') => $academicPeriod])
         ->orderDesc($this->aliasField('created'));
     }
+
+    //POCOR-9475
+    public function addBeforeSave(EventInterface $event, Entity $entity, ArrayObject $data)
+    {
+        //Expire old records for same institution + academic year
+        $this->updateAll(
+             ['is_current' => false],
+            [
+                'institution_id' => $entity->institution_id,
+                'academic_period_id' => $entity->academic_period_id
+            ]
+        );
+
+        //Set dates from academic period
+        $academicPeriods = TableRegistry::getTableLocator()
+            ->get('AcademicPeriod.AcademicPeriods');
+
+        $period = $academicPeriods->find()
+            ->select(['start_date', 'end_date'])
+            ->where(['id' => $entity->academic_period_id])
+            ->first();
+
+        if ($period) {
+            $entity->start_date = $period->start_date;
+            $entity->end_date   = $period->end_date;
+        }
+
+        //Always make new record current
+        $entity->is_current = true;
+    }
+
+    //POCOR-9475
+    public function editBeforeSave(EventInterface $event, Entity $entity, ArrayObject $options)
+    {
+        if ($entity->isNew()) {
+            return;
+        }
+
+        //Store original ID BEFORE unsetting
+        $originalId = $entity->id;
+
+        //Expire previous current record for that institution + academic year
+        $this->updateAll(
+            ['is_current' => false],
+            [
+                'institution_id' => $entity->institution_id,
+                'academic_period_id' => $entity->academic_period_id
+            ]
+        );
+
+        //Convert EDIT into INSERT
+        $entity->setNew(true);
+        $entity->unset('id');
+        
+        //Set academic period dates
+        $academicPeriods = TableRegistry::getTableLocator()
+            ->get('AcademicPeriod.AcademicPeriods');
+
+        $period = $academicPeriods->find()
+            ->select(['start_date', 'end_date'])
+            ->where(['id' => $entity->academic_period_id])
+            ->first();
+
+        if ($period) {
+            $entity->start_date = $period->start_date;
+            $entity->end_date   = $period->end_date;
+        }
+
+        //Always mark new record current
+        $entity->is_current = true;
+    }
+
+    //POCOR-9475
+    public function onBeforeDelete(EventInterface $event, Entity $entity, ArrayObject $extra)
+    {
+        // Soft delete: mark record inactive
+        $this->updateAll(
+            ['is_current' => 0],
+            ['id' => $entity->id]
+        );
+
+        // Stop actual DELETE
+        $event->stopPropagation();
+        $event->setResult(false);
+
+        $this->Alert->success(
+            __('Record has been deactivated successfully.'),
+            ['type' => 'string', 'reset' => true]
+        );
+
+        return false;
+    }
+    
+    //POCOR-9475
+    public function onUpdateActionButtons(EventInterface $event, Entity $entity, array $buttons)
+    {
+        $buttons = parent::onUpdateActionButtons($event, $entity, $buttons);
+        if (isset($buttons['view'])) {
+            $queryString = $this->getQueryString();
+            $institutionId  = $queryString['institution_id'];
+            $recordId  = $entity->id;
+            $queryString = $this->paramsEncode(['id' => $institutionId, 'institution_id' => $institutionId, 'record_id' => $recordId]);
+            $icon = '<i class="fa fa-history"></i>';
+            $buttons['history'] = $buttons['view'];
+            $buttons['history']['label'] = $icon . __('History');
+            $buttons['history']['url']['plugin'] = 'Institution';
+            $buttons['history']['url']['controller'] = 'Institutions';
+            $buttons['history']['url']['action'] = 'InfrastructureInternetHistory';
+            $buttons['history']['url'][0] = 'index';
+            $buttons['history']['url'][1] = $queryString;
+        }
+            
+        return $buttons;
+    }
+
+    //POCOR-9475
+    public function afterSave(EventInterface $event, Entity $entity, ArrayObject $options)
+    {
+
+        return $this->controller->redirect($this->url('index'));
+        
+    }
+
 }

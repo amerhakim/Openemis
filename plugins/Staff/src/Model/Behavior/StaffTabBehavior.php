@@ -5,7 +5,7 @@ namespace Staff\Model\Behavior;
 use ArrayObject;
 use Cake\ORM\Behavior;
 use Cake\ORM\Entity;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\ORM\TableRegistry;
 
 class StaffTabBehavior extends Behavior
@@ -85,16 +85,29 @@ class StaffTabBehavior extends Behavior
             $pluginName = $controller->getPlugin();
             $controllerName = $controller->getName();
             $institutionID = $this->getInstitutionID();
-            //$staffID = $this->getStaffID();
-            //
-            // if(!$staffID){
-            //     $staffID = $this->getUserID();
-            // }
             $queryString = $model->getQueryString();
+            // Position view (e.g. Staff/view) may have only id in URL; ensure institution_id and staff_id from options so all tabs get correct URLs and permission checks
+            if (!is_array($queryString)) {
+                $queryString = [];
+            }
+            if (!empty($options['institution_id'])) {
+                $queryString['institution_id'] = $options['institution_id'];
+                if (empty($institutionID)) {
+                    $institutionID = $options['institution_id'];
+                }
+            }
+            $staffIdFromOptions = !empty($options['staff_id']) ? $options['staff_id'] : (!empty($options['user_id']) ? $options['user_id'] : null);
+            if ($staffIdFromOptions !== null) {
+                $queryString['staff_id'] = $staffIdFromOptions;
+            }
+            // Use entity id (institution_staff id) so tab URLs match Staff view context
+            if (!empty($options['id'])) {
+                $queryString['id'] = $options['id'];
+            }
             $encodedQueryString = $model->paramsEncode($queryString);
         }
 
-        $labels_tbl = TableRegistry::get('System.Labels');   //POCOR-8056
+        $labels_tbl = TableRegistry::getTableLocator()->get('System.Labels');   //POCOR-8056
         $curricular_label_Data = $labels_tbl->find('all',['conditions'=>['field'=>'institution_curriculars']])->first();//POCOR-8056
         if(empty($curricular_label_Data->name)){
             $curricular_label_Data->name = "Institution Curriculars";
@@ -123,7 +136,7 @@ class StaffTabBehavior extends Behavior
 
         // unset classes and subjects if institution is non-academic
         if ($institutionID) {
-            $InstitutionTable = TableRegistry::get('Institution.Institutions');
+            $InstitutionTable = TableRegistry::getTableLocator()->get('Institution.Institutions');
             $classification = $InstitutionTable->get($institutionID)->classification;
             if ($classification == $InstitutionTable::NON_ACADEMIC) {
                 unset($staffTabElements['Classes']);
@@ -176,9 +189,27 @@ class StaffTabBehavior extends Behavior
             unset($tabElements['StaffCurriculars']);
         }
         $checkedTabPermission = $controller->TabPermission->checkTabPermission($tabElements);
+        $checkedTabPermission = $this->transformStaffLinks($checkedTabPermission); // POCOR-9426
         return $checkedTabPermission;//POCOR-8379
     }
 
+    // POCOR-9426
+    function transformStaffLinks(array $data): array
+    {
+        $model = $this->_table;
+        foreach ($data as $key => &$entry) {
+            if (!isset($entry['url']) || !is_array($entry['url'])) {
+                continue;
+            }
+
+            // Change plugin and controller
+            $entry['url']['plugin'] = $entry['url']['plugin'] == 'Institution' ? 'Staff' : $entry['url']['plugin'];
+            $entry['url']['controller'] = $entry['url']['controller'] == 'Institutions' ? 'Staff' : $entry['url']['controller'];
+
+            }
+
+        return $data;
+    }
 
     public function getProfessionalTabElements($options = [])
     {

@@ -12,6 +12,7 @@ function InstitutionStaffAttendancesSvc($http, $q, $filter, KdDataSvc, AlertSvc,
         StaffAttendances: 'Institution.StaffAttendances',
         InstitutionShiftsTable:'Institution.InstitutionShifts',
         InstitutionShifts: 'Institution.InstitutionShifts',
+       ConfigItems: 'Configuration.ConfigItems',
     };
 
     var translateText = {
@@ -40,7 +41,8 @@ function InstitutionStaffAttendancesSvc($http, $q, $filter, KdDataSvc, AlertSvc,
         getAllStaffAttendances: getAllStaffAttendances,
         getColumnDefs: getColumnDefs,
         getAllDayColumnDefs: getAllDayColumnDefs,
-        getShiftListOptions: getShiftListOptions
+        getShiftListOptions: getShiftListOptions,
+        getConfigItemValue: getConfigItemValue,
     };
     return service;
 
@@ -170,8 +172,8 @@ function InstitutionStaffAttendancesSvc($http, $q, $filter, KdDataSvc, AlertSvc,
 
     // column definitions
     function getColumnDefs(selectedDayDate) {
-        console.log("selectedDayDate");
-        console.log(selectedDayDate);
+        // console.log("selectedDayDate");
+        // console.log(selectedDayDate);
         var columnDefs = [];
         var menuTabs = [ "filterMenuTab" ];
         var filterParams = {
@@ -513,6 +515,19 @@ function InstitutionStaffAttendancesSvc($http, $q, $filter, KdDataSvc, AlertSvc,
         var scope = params.context.scope;
         var leave = data.attendance[data.date].leave;
         var isDisabled = (leave && leave.length > 0 && leave[0].isFullDay === 1);
+        var isTimeOutField = (timeKey === 'time_out');
+
+        function hasTimeInSelected() {
+            return angular.isDefined(params.value.time_in) && params.value.time_in !== null && params.value.time_in !== '';
+        }
+
+        function guardTimeOutWithoutTimeIn() {
+            if (isTimeOutField && !hasTimeInSelected()) {
+                AlertSvc.warning(scope, 'Please select Time In first.');
+                return true;
+            }
+            return false;
+        }
 
         // div element
         var timeInputDivElement = document.createElement('div');
@@ -548,6 +563,40 @@ function InstitutionStaffAttendancesSvc($http, $q, $filter, KdDataSvc, AlertSvc,
                 var time24Hour = null;
                 if (timeInputElement.value.length > 0) {
                     time24Hour = convert24Timeformat(e.time.hours, e.time.minutes, e.time.seconds, e.time.meridian);
+                }
+                // Validate ordering: time_out must be strictly greater than time_in (and vice versa)
+                try {
+                    var otherTime = (timeKey === 'time_out') ? params.value.time_in : params.value.time_out;
+                    if (time24Hour !== null && otherTime) {
+                        // Compare as strings HH:MM:SS works lexicographically
+                        if (timeKey === 'time_out' && time24Hour <= otherTime) {
+                            AlertSvc.error(scope, 'Time Out must be after Time In.');
+                            // revert UI value to previous saved value
+                            try {
+                                timeInputElement.value = convert12Timeformat(params.value[timeKey] || '');
+                            } catch (err) {
+                                timeInputElement.value = '';
+                            }
+                            setError(data, timeKey, true, {id: timepickerId, elm: timeInputElement});
+                            UtilsSvc.isAppendSpinner(false, 'institution-staff-attendances-table');
+                            timeInputElement.setAttribute('readonly', 'readonly');
+                            return;
+                        }
+                        if (timeKey === 'time_in' && time24Hour >= otherTime) {
+                            AlertSvc.error(scope, 'Time In must be before Time Out.');
+                            try {
+                                timeInputElement.value = convert12Timeformat(params.value[timeKey] || '');
+                            } catch (err) {
+                                timeInputElement.value = '';
+                            }
+                            setError(data, timeKey, true, {id: timepickerId, elm: timeInputElement});
+                            UtilsSvc.isAppendSpinner(false, 'institution-staff-attendances-table');
+                            timeInputElement.setAttribute('readonly', 'readonly');
+                            return;
+                        }
+                    }
+                } catch (cmpErr) {
+                    // If validation comparison fails, just proceed to server-side validation
                 }
                 saveStaffAttendance(params, timeKey, time24Hour, academicPeriodId)
                     .then(
@@ -618,15 +667,40 @@ function InstitutionStaffAttendancesSvc($http, $q, $filter, KdDataSvc, AlertSvc,
         });
 
         timeInputElement.addEventListener('click', function (event) {
+            if (guardTimeOutWithoutTimeIn()) {
+                return;
+            }
             timeInputElement.removeAttribute('readonly', 'readonly');
-            //POCOR-7770 to hide
+            //POCOR-7770 to hide - Close all other time pickers before showing the selected one
+            // First, hide all visible timepicker widgets in the DOM
+            $('.bootstrap-timepicker-widget:visible').hide();
+            // Then, hide all timepickers using the hideWidget method
             $('.timepicker').each(function() {
                 var element = $(this);
-                if (element.attr('id') !== timepickerId) {
-                    element.timepicker('hideWidget');
+                var elementId = element.attr('id');
+                // Hide all timepickers except the one being clicked
+                if (elementId && elementId !== timepickerId) {
+                    try {
+                        element.timepicker('hideWidget');
+                    } catch (e) {
+                        // Ignore errors if timepicker is not initialized on this element
+                    }
                 }
             });
-// Initialize the timepicker for the specific timepicker you want to show
+            // Close any open date pickers when time picker is clicked
+            $('.datepicker, input[data-datepicker], input.datepicker').each(function () {
+                var datepickerElement = $(this);
+                try {
+                    if (datepickerElement.data('datepicker') || datepickerElement.data('Datepicker')) {
+                        datepickerElement.datepicker('hide');
+                    }
+                } catch (e) {
+                    // Ignore errors if datepicker is not initialized on this element
+                }
+            });
+            // Close any visible datepicker dropdowns/widgets
+            $('.datepicker-dropdown, .bootstrap-datepicker, .datepicker-widget').hide();
+            // Initialize the timepicker for the specific timepicker you want to show
             $('#' + timepickerId).timepicker('showWidget');
             //END POCOR-7770 to hide
         });
@@ -637,6 +711,50 @@ function InstitutionStaffAttendancesSvc($http, $q, $filter, KdDataSvc, AlertSvc,
             }
         });
 
+        //POCOR-9499
+        // Add click handler to timeSpanElement (icon) to close other timepickers
+        timeSpanElement.addEventListener('click', function (event) {
+            if (!isDisabled) {
+                if (guardTimeOutWithoutTimeIn()) {
+                    return;
+                }
+                timeInputElement.removeAttribute('readonly', 'readonly');
+                //POCOR-7770 to hide - Close all other time pickers before showing the selected one
+                // First, hide all visible timepicker widgets in the DOM
+                $('.bootstrap-timepicker-widget:visible').hide();
+                // Then, hide all timepickers using the hideWidget method
+                $('.timepicker').each(function() {
+                    var element = $(this);
+                    var elementId = element.attr('id');
+                    // Hide all timepickers except the one being clicked
+                    if (elementId && elementId !== timepickerId) {
+                        try {
+                            element.timepicker('hideWidget');
+                        } catch (e) {
+                            // Ignore errors if timepicker is not initialized on this element
+                        }
+                    }
+                });
+                // Close any open date pickers when time picker is clicked
+                $('.datepicker, input[data-datepicker], input.datepicker').each(function () {
+                    var datepickerElement = $(this);
+                    try {
+                        if (datepickerElement.data('datepicker') || datepickerElement.data('Datepicker')) {
+                            datepickerElement.datepicker('hide');
+                        }
+                    } catch (e) {
+                        // Ignore errors if datepicker is not initialized on this element
+                    }
+                });
+                // Close any visible datepicker dropdowns/widgets
+                $('.datepicker-dropdown, .bootstrap-datepicker, .datepicker-widget').hide();
+                // Initialize the timepicker for the specific timepicker you want to show
+                $('#' + timepickerId).timepicker('showWidget');
+                //END POCOR-7770 to hide
+            }
+        });
+        //END POCOR-9499
+
         timeSpanElement.appendChild(timeIconElement);
         timeInputDivElement.appendChild(timeInputElement);
         timeInputDivElement.appendChild(timeSpanElement);
@@ -644,59 +762,137 @@ function InstitutionStaffAttendancesSvc($http, $q, $filter, KdDataSvc, AlertSvc,
     }
 
     function convert24Timeformat(hours, minutes, seconds, meridian) {
-        if (meridian == "PM" && hours < 12) hours = hours + 12;
-        if (meridian == "AM" && hours == 12) hours = hours - 12;
-        var sHours = hours.toString();
-        var sMinutes = minutes.toString();
-        var sSeconds = seconds.toString();
-        if (hours < 10) sHours = "0" + sHours;
-        if (minutes < 10) sMinutes = "0" + sMinutes;
-        if (seconds < 10) sSeconds = "0" + sSeconds;
-        return sHours + ":" + sMinutes + ":" + sSeconds;
+        try {
+            hours = parseInt(hours, 10);
+            minutes = parseInt(minutes, 10);
+            seconds = parseInt(seconds, 10);
+            meridian = (meridian || '').toUpperCase();
+
+            if (isNaN(hours) || isNaN(minutes) || isNaN(seconds)) {
+                throw new Error('Invalid time values');
+            }
+
+            if (meridian === "PM" && hours < 12) hours += 12;
+            if (meridian === "AM" && hours === 12) hours = 0;
+
+            const sHours = hours < 10 ? "0" + hours : hours.toString();
+            const sMinutes = minutes < 10 ? "0" + minutes : minutes.toString();
+            const sSeconds = seconds < 10 ? "0" + seconds : seconds.toString();
+
+            return sHours + ":" + sMinutes + ":" + sSeconds;
+        } catch (error) {
+            console.error("convert24Timeformat - Invalid input:", error.message);
+            return "--:--:--";
+        }
     }
 
     function convert12Timeformat(time) {
-        var timeSplit = time.split(":");
-        hours = timeSplit[0];
-        minutes = timeSplit[1];
-        seconds = timeSplit[2];
-        if (hours >= 12){
-            meridian = "PM";
-        } else {
-            meridian = "AM";
+        try {
+            if (!time || typeof time !== "string") {
+                throw new Error("Input is not a string");
+            }
+
+            const timeSplit = time.split(":");
+            if (timeSplit.length !== 3) {
+                throw new Error("Time string is not in HH:MM:SS format");
+            }
+
+            let [hours, minutes, seconds] = timeSplit.map(part => parseInt(part, 10));
+
+            if (isNaN(hours) || isNaN(minutes) || isNaN(seconds)) {
+                throw new Error("Time parts must be valid numbers");
+            }
+
+            const meridian = hours >= 12 ? "PM" : "AM";
+            hours = (hours % 12) || 12;
+
+            const sHours = hours < 10 ? "0" + hours : hours.toString();
+            const sMinutes = minutes < 10 ? "0" + minutes : minutes.toString();
+
+            return sHours + ":" + sMinutes + " " + meridian;
+        } catch (error) {
+            console.error("convert12Timeformat - Invalid input:", error.message);
+            return "--:-- --";
         }
-        //00 does not exists in 12-hour time format hence need to convert 00 back to 12,
-        //else timepicker will display wrong timing when error when user selects 12AM
-        hours = (hours % 12) || 12;
-        var sHours = hours.toString();
-        if (sHours.length == 1) {
-            sHours = "0" + sHours;
-        }
-        var sMinutes = minutes.toString();
-        return sHours + ":" + sMinutes + " " + meridian;
     }
 
     function saveStaffAttendance(params, dataKey, dataValue, academicPeriodId) {
         var dateString = params.data.date;
-        var shift_id = params.context.date;
-        var staffAttendanceData = {
-            staff_id: params.data.staff_id,
-            institution_id: params.data.institution_id,
-            academic_period_id: academicPeriodId,
-            date: dateString,
-            shift_id: params.context.date, //POCOR-6971
-            time_in: params.data.attendance[dateString].time_in,
-            time_out: params.data.attendance[dateString].time_out,
-            comment: params.data.attendance[dateString].comment
-        };
-        // console.log(staffAttendanceData);
+        var $scope = params.context.$scope; // Cache the scope
 
-        staffAttendanceData[dataKey] = dataValue;
-        if(!params.data.attendance[dateString].isNew) {
-            return InstitutionStaffAttendances.edit(staffAttendanceData);
-        } else {
-            return InstitutionStaffAttendances.save(staffAttendanceData);
-        }
+        // 1. Fetch the timezone and validate asynchronously
+        // We return the promise chain so the grid/caller knows when it's done
+        return getConfigItemValue('time_zone').then(function(timeZone) {
+
+            var now = new Date();
+            var formatter = new Intl.DateTimeFormat('en-CA', {
+                timeZone: timeZone,
+                year: 'numeric', month: '2-digit', day: '2-digit'
+            });
+
+            var parts = formatter.formatToParts(now);
+            var d = parts.reduce((acc, part) => {
+                if (part.type !== 'literal') acc[part.type] = part.value;
+                return acc;
+            }, {});
+
+            var institutionToday = new Date(d.year, d.month - 1, d.day);
+            var selectedDate = new Date(dateString);
+            selectedDate.setHours(0, 0, 0, 0);
+
+            // Debugging logs - perfect for checking Tonga vs Bahamas
+            console.log("Saving Attendance - TZ:", timeZone);
+            console.log("Institution Today:", institutionToday.toDateString());
+            console.log("Selected Date:", selectedDate.toDateString());
+
+            // ---- Prevent saving attendance for future dates ----
+            if (selectedDate > institutionToday) {
+                if ($scope) {
+                    AlertSvc.warning($scope, 'Future dates cannot be saved');
+                } else {
+                    console.error('AlertSvc failed: scope is undefined in params.context');
+                }
+                return false;
+            }
+
+            // --- Rest of your data preparation logic ---
+            var staffAttendanceData = {};
+            var timeIn  = params.data.attendance[dateString].time_in;
+            var timeOut = params.data.attendance[dateString].time_out;
+
+             // Enforce ordering: Time Out must be strictly greater than Time In
+             if (timeIn && timeOut && timeOut <= timeIn) {
+                 if ($scope) {
+                     AlertSvc.error($scope, 'Time Out must be after Time In.');
+                 }
+                 // Do not proceed to save; reject to stop the chain
+                 return $q.reject('TIME_ORDER_INVALID');
+             }
+
+            staffAttendanceData = {
+                staff_id: params.data.staff_id,
+                institution_id: params.data.institution_id,
+                academic_period_id: academicPeriodId,
+                date: dateString,
+                shift_id: params.context.date,
+                time_in: timeIn,
+                time_out: timeOut,
+                comment: params.data.attendance[dateString].comment
+            };
+
+            staffAttendanceData[dataKey] = dataValue;
+
+            if(!params.data.attendance[dateString].isNew) {
+                return InstitutionStaffAttendances.edit(staffAttendanceData);
+            } else {
+                return InstitutionStaffAttendances.save(staffAttendanceData);
+            }
+
+        }).catch(function(err) {
+            console.error('Error in saveStaffAttendance:', err);
+            if ($scope) AlertSvc.error($scope, 'Error validating timezone settings');
+            return false;
+        });
     }
 
     function setError(data, dataKey, error, input) {
@@ -727,5 +923,26 @@ function InstitutionStaffAttendancesSvc($http, $q, $filter, KdDataSvc, AlertSvc,
             elm.className = elm.className.replace(/ form-error/gi, '');
         });
         errorElms = {};
+    }
+
+    function getConfigItemValue(code) {
+        var success = function(response, deferred) {
+            var results = response.data.data;
+            if (angular.isObject(results) && results.length > 0) {
+                var configItemValue = (results[0].value.length > 0) ? results[0].value : results[0].default_value;
+                deferred.resolve(configItemValue);
+            } else {
+                deferred.reject('There is no ' + code + ' configured');
+            }
+        };
+
+        return ConfigItems
+            .where({
+                code: code
+            })
+            .ajax({
+                success: success,
+                defer: true
+            });
     }
 };

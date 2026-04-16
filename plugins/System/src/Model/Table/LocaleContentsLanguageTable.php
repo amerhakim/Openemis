@@ -4,11 +4,12 @@ namespace System\Model\Table;
 
 use App\Model\Table\ControllerActionTable;
 use ArrayObject;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\ORM\Query;
 use Cake\Utility\Inflector;
 use Cake\ORM\TableRegistry;
 use Cake\ORM\Entity;
+use Cake\ORM\ResultSet; // POCOR-9503 start
 
 class LocaleContentsLanguageTable extends ControllerActionTable
 {
@@ -41,13 +42,13 @@ class LocaleContentsLanguageTable extends ControllerActionTable
         return $events;
     }
 
-    public function beforeAction(Event $event, ArrayObject $extra)
+    public function beforeAction(EventInterface $event, ArrayObject $extra)
     {
         $header = __(Inflector::humanize(Inflector::underscore($this->getAlias())));
         $this->controller->set('contentHeader', 'Translations');
     }
 
-    public function indexBeforeAction(Event $event, ArrayObject $extra)
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         // By default English has to be there
         $defaultLocale = 'en';
@@ -80,38 +81,38 @@ class LocaleContentsLanguageTable extends ControllerActionTable
 
     //POCOR-8479 Start
     // Add new Laugauge so need to create this function for display in Listing
-    public function onGetAr(Event $event,$entity)
+    public function onGetAr(EventInterface $event,$entity)
     {
         $localesId = $this->localesData('ar');
 		return $this->translation($entity, $localesId);
 	}
 
-    public function onGetZh(Event $event,$entity)
+    public function onGetZh(EventInterface $event,$entity)
     {
         $localesId = $this->localesData('zh');
 		return $this->translation($entity, $localesId);
 	}
 
-    public function onGetFr(Event $event,$entity)
+    public function onGetFr(EventInterface $event,$entity)
     {
         $localesId = $this->localesData('fr');
 		return $this->translation($entity, $localesId);
 	}
 
-    public function onGetRu(Event $event,$entity)
+    public function onGetRu(EventInterface $event,$entity)
     {
         $localesId = $this->localesData('ru');
 		return $this->translation($entity, $localesId);
 	}
 
-    public function onGetEs(Event $event,$entity)
+    public function onGetEs(EventInterface $event,$entity)
     {
         $localesId = $this->localesData('es');
 		return $this->translation($entity, $localesId);
 	}
     //POCOR-8479 End
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize = true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize = true)
     {
         $localeOptions = $this->Localization->getOptions(); //POCOR-8479
         $isoLocaleOption = array_keys($localeOptions);
@@ -121,7 +122,7 @@ class LocaleContentsLanguageTable extends ControllerActionTable
                 ->select(['name'])
                 ->where(['iso' => $field])
                 ->first();
-                
+
             return $Locale ? $Locale->name : '';
         }
         return parent::onGetFieldLabel($event, $module, $field, $language, $autoHumanize);
@@ -139,15 +140,43 @@ class LocaleContentsLanguageTable extends ControllerActionTable
 		return $result ? $result->translation : '';
     }
 
-    public function onGetFormButtons(Event $event, ArrayObject $buttons)
+    public function onGetFormButtons(EventInterface $event, ArrayObject $buttons)
     {
 
     }
 
-    //POCOR-8479 Start
-    public function afterAction(Event $event, ArrayObject $extra)
+    // // POCOR-9503 start
+    public function indexAfterAction(EventInterface $event, Query $query, ResultSet $data, ArrayObject $extra)
     {
-        if($this->action == 'edit' || $this->action == 'view') {
+        $localeOptions = $this->Localization->getOptions();
+        $selectedOption = $this->queryString('translations_id', $localeOptions);
+        $locale = TableRegistry::getTableLocator()->get('System.Locales')
+            ->find()
+            ->select(['iso', 'name','id'])
+            ->where(['iso' => $selectedOption])
+            ->first();
+
+        foreach ($data as $entity) {
+
+            $localeContentId = $entity->id;
+            if ($locale->iso != 'en') {
+                $localeContentTranslationsTable = TableRegistry::getTableLocator()->get('LocaleContentTranslations');
+                $translationsData = $localeContentTranslationsTable->find()
+                    ->where(['locale_content_id' => $localeContentId, 'locale_id' => $locale->id])
+                    ->first();
+                $entity->{$selectedOption} = $translationsData->translation; // POCOR-9503 end
+
+            }
+
+        }
+
+    }
+    //POCOR-8479 Start
+    public function afterAction(EventInterface $event, ArrayObject $extra)
+    {
+
+        if($this->action == 'edit'
+            || $this->action == 'view') {
             $locales = TableRegistry::getTableLocator()->get('System.Locales')
             ->find()
             ->select(['iso', 'name','id'])
@@ -160,17 +189,19 @@ class LocaleContentsLanguageTable extends ControllerActionTable
                     $translationsData = $localeContentTranslationsTable->find()
                     ->where(['locale_content_id' => $localeContentId, 'locale_id' => $locale->id])
                     ->first();
-                    $this->field($fieldName, ['visible' => true,'attr' => ['value'=> $translationsData->translation],]);
+                    $this->field($fieldName, ['visible' => true, // POCOR-9503 start
+                        'attr' => ['value'=> $translationsData->translation],
+                        'value' => $translationsData->translation]); // POCOR-9503 end
                     $this->setFieldOrder(['en', $fieldName]);
                 } else if($locale->iso == 'en') {
                     $this->field($fieldName, ['type' => 'readOnly']);
                 }
             }
         }
-       
+
     }
 
-    public function afterSave(Event $event, Entity $entity, ArrayObject $options)
+    public function afterSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         if (!$entity->isNew()) {
             $localeOptions = $this->Localization->getOptions();
@@ -192,7 +223,7 @@ class LocaleContentsLanguageTable extends ControllerActionTable
 		return $LocalesId;
 	}
 
-    public function saveLocaleContentTranslationsTable($entity, $iso) 
+    public function saveLocaleContentTranslationsTable($entity, $iso)
     {
         $localesId = $this->localesData($iso);
         $localeContentTranslationsTable = TableRegistry::getTableLocator()->get('LocaleContentTranslations');
@@ -207,7 +238,7 @@ class LocaleContentsLanguageTable extends ControllerActionTable
             } else {
                 $translationsData->translation = $entity->$iso;
             }
-       
+
         $localeContentTranslationsTable->save($translationsData);
     }
     //POCOR-8479 End

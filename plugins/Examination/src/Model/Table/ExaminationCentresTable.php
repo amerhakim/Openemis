@@ -2,7 +2,7 @@
 namespace Examination\Model\Table;
 
 use App\Model\Table\ControllerActionTable;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Network\Request;
 use App\Model\Traits\OptionsTrait;
 use App\Model\Traits\HtmlTrait;
@@ -61,10 +61,11 @@ class ExaminationCentresTable extends ControllerActionTable {
             ])
             ->requirePresence('institutions', 'create')
             ->allowEmpty('postal_code')
-            ->allowEmpty('fax')
+           // ->allowEmpty('fax')
             ->add('postal_code', 'ruleCustomPostalCode', [
                 'rule' => ['validateCustomPattern', 'postal_code'],
                 'provider' => 'table',
+                'message' => __('The postal code does not match the configured format.'),
                 'last' => true
             ])
             ;
@@ -99,7 +100,7 @@ class ExaminationCentresTable extends ControllerActionTable {
         return $validator;
     }
 
-    public function onUpdateActionButtons(Event $event, Entity $entity, array $buttons)
+    public function onUpdateActionButtons(EventInterface $event, Entity $entity, array $buttons)
     {
         $buttons = parent::onUpdateActionButtons($event, $entity, $buttons);
         $params = ['examination_centre_id' => $entity->id];
@@ -129,7 +130,7 @@ class ExaminationCentresTable extends ControllerActionTable {
         return $query;
     }
 
-    public function beforeAction(Event $event, ArrayObject $extra)
+    public function beforeAction(EventInterface $event, ArrayObject $extra)
     {
         if ($this->action == 'view' || $this->action == 'edit') {
             $examCentreId = $this->ControllerAction->getQueryString('examination_centre_id');
@@ -146,12 +147,11 @@ class ExaminationCentresTable extends ControllerActionTable {
         $this->fields['postal_code']['visible'] = false;
         $this->fields['contact_person']['visible'] = false;
         $this->fields['telephone']['visible'] = false;
-        $this->fields['fax']['visible'] = false;
         $this->fields['email']['visible'] = false;
         $this->fields['website']['visible'] = false;
     }
 
-    public function indexBeforeAction(Event $event, ArrayObject $extra)
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         // add examination centre button
         if (isset($extra['toolbarButtons']['add'])) {
@@ -196,7 +196,7 @@ class ExaminationCentresTable extends ControllerActionTable {
 		// End POCOR-5188
     }
 
-    public function indexBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function indexBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
 
         $serverRequest = $this->request;
@@ -237,7 +237,7 @@ class ExaminationCentresTable extends ControllerActionTable {
         }
     }
 
-    public function viewEditBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function viewEditBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
         $query
             ->contain(['ExaminationCentreSpecialNeeds.SpecialNeedsTypes'])
@@ -246,26 +246,26 @@ class ExaminationCentresTable extends ControllerActionTable {
         ;
     }
 
-    public function viewBeforeAction(Event $event, ArrayObject $extra)
+    public function viewBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         // Set the header of the page
         $this->controller->set('contentHeader', $this->examCentreName. ' - ' .__('Overview'));
         $this->controller->getExamCentresTab();
     }
 
-    public function editBeforeAction(Event $event, ArrayObject $extra)
+    public function editBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         // Set the header of the page
         $this->controller->set('contentHeader', $this->examCentreName. ' - ' .__('Overview'));
         $this->controller->getExamCentresTab();
     }
 
-    public function editBeforePatch(Event $event, Entity $entity, ArrayObject $data, ArrayObject $options, ArrayObject $extra)
+    public function editBeforePatch(EventInterface $event, Entity $entity, ArrayObject $data, ArrayObject $options, ArrayObject $extra)
     {
         $options['associated'][] = 'ExaminationCentreSpecialNeeds';
     }
 
-    public function editAfterSave(Event $event, Entity $entity, ArrayObject $data, ArrayObject $options)
+    public function editAfterSave(EventInterface $event, Entity $entity, ArrayObject $data, ArrayObject $options)
     {
         // manually delete hasMany ExamCentreSpecialNeeds data
         $specialNeedsFieldKey = 'examination_centre_special_needs';
@@ -305,17 +305,18 @@ class ExaminationCentresTable extends ControllerActionTable {
         $AddNewSpecialNeedIds = array_diff($specialNeedIds, $associatedSpecialNeedsTemp);
 
         foreach($AddNewSpecialNeedIds as $AddNewSpecialNeedId) {
-            $data = [];
-            $data = $this->ExaminationCentreSpecialNeeds->newEntity();
-            $data['examination_centre_id'] = $entity->institution_id;
-            $data['special_need_type_id'] = $AddNewSpecialNeedId;
-            $data['created_user_id'] = $entity->created_user_id;
-            $data['created'] = Time::now();
-            $this->ExaminationCentreSpecialNeeds->save($data);
+            $data = [
+                'examination_centre_id' => $entity->institution_id,
+                'special_need_type_id' => $AddNewSpecialNeedId,
+                'created_user_id' => $entity->created_user_id,
+                'created' => Time::now(),
+            ];
+            $newEntity = $this->ExaminationCentreSpecialNeeds->newEntity($data);
+            $this->ExaminationCentreSpecialNeeds->save($newEntity);
         }
     }
 
-    public function afterAction(Event $event, ArrayObject $extra)
+    public function afterAction(EventInterface $event, ArrayObject $extra)
     {
         $entity = $extra['entity'];
         $this->field('exam_centre_info_section', ['type' => 'section', 'title' => __('Examination Centre Information'), 'visible' => false]);
@@ -336,7 +337,6 @@ class ExaminationCentresTable extends ControllerActionTable {
                     $this->fields['postal_code']['visible'] = true;
                     $this->fields['contact_person']['visible'] = true;
                     $this->fields['telephone']['visible'] = true;
-                    $this->fields['fax']['visible'] = true;
                     $this->fields['email']['visible'] = true;
                     $this->fields['website']['visible'] = true;
                 } else if ($entity->create_as == 'existing') {
@@ -353,7 +353,7 @@ class ExaminationCentresTable extends ControllerActionTable {
 
                 // field order
                 $this->setFieldOrder(['exam_centre_info_section', 'create_as',
-                    'institution_type', 'add_all_institutions', 'institutions', 'code', 'name', 'area_id', 'address', 'postal_code', 'contact_person', 'telephone', 'fax', 'email', 'website', 'special_needs_section', 'special_need_type_id']);
+                    'institution_type', 'add_all_institutions', 'institutions', 'code', 'name', 'area_id', 'address', 'postal_code', 'contact_person', 'telephone','email', 'website', 'special_needs_section', 'special_need_type_id']);
 
             } else if ($this->action == 'edit') {
                 $this->field('area_id', ['entity' => $entity, 'visible' => true, 'type' => 'areapicker', 'source_model' => 'Area.Areas', 'displayCountry' => true]);
@@ -363,7 +363,7 @@ class ExaminationCentresTable extends ControllerActionTable {
                 $this->fields['postal_code']['visible'] = true;
                 $this->fields['contact_person']['visible'] = true;
                 $this->fields['telephone']['visible'] = true;
-                $this->fields['fax']['visible'] = true;
+              //  $this->fields['fax']['visible'] = true;
                 $this->fields['email']['visible'] = true;
                 $this->fields['website']['visible'] = true;
 
@@ -374,8 +374,8 @@ class ExaminationCentresTable extends ControllerActionTable {
                     $this->fields['address']['attr']['disabled'] = 'disabled';
                     $this->fields['postal_code']['type'] = 'readonly';
                     $this->fields['contact_person']['type'] = 'readonly';
+                   // $this->fields['fax']['type'] = 'readonly';
                     $this->fields['telephone']['type'] = 'readonly';
-                    $this->fields['fax']['type'] = 'readonly';
                     $this->fields['email']['type'] = 'readonly';
                     $this->fields['website']['type'] = 'readonly';
                 }
@@ -385,7 +385,7 @@ class ExaminationCentresTable extends ControllerActionTable {
 
                 // field order
                 $this->setFieldOrder(['exam_centre_info_section', 'create_as',
-                    'code', 'name', 'area_id', 'address', 'postal_code', 'contact_person', 'telephone', 'fax', 'email', 'website', 'special_needs_section', 'special_need_type_id']);
+                    'code', 'name', 'area_id', 'address', 'postal_code', 'contact_person', 'telephone', 'email', 'website', 'special_needs_section', 'special_need_type_id']);
             }
 
         } else if ($this->action == 'view') {
@@ -397,16 +397,15 @@ class ExaminationCentresTable extends ControllerActionTable {
             $this->fields['postal_code']['visible'] = true;
             $this->fields['contact_person']['visible'] = true;
             $this->fields['telephone']['visible'] = true;
-            $this->fields['fax']['visible'] = true;
             $this->fields['email']['visible'] = true;
             $this->fields['website']['visible'] = true;
 
             $this->setFieldOrder(['exam_centre_info_section', 'code', 'name',
-                'area_id', 'address', 'postal_code', 'contact_person', 'telephone', 'fax', 'email', 'website', 'special_need_type_id']);
+                'area_id', 'address', 'postal_code', 'contact_person', 'telephone', 'email', 'website', 'special_need_type_id']);
         }
     }
 
-    public function addEditOnSelectSpecialNeedType(Event $event, Entity $entity, ArrayObject $data, ArrayObject $options, ArrayObject $extra)
+    public function addEditOnSelectSpecialNeedType(EventInterface $event, Entity $entity, ArrayObject $data, ArrayObject $options, ArrayObject $extra)
     {
         $ADD_ALL = -1;
         $fieldKey = 'examination_centre_special_needs';
@@ -454,7 +453,7 @@ class ExaminationCentresTable extends ControllerActionTable {
         //POCOR-8674 end
     }
 
-    public function onGetCustomExamCentreSpecialNeedsElement(Event $event, $action, $entity, $attr, $options=[])
+    public function onGetCustomExamCentreSpecialNeedsElement(EventInterface $event, $action, $entity, $attr, $options=[])
     {
         $requestData = $this->request->getData();
         $tableHeaders = [__('Special Need Type')];
@@ -546,7 +545,7 @@ class ExaminationCentresTable extends ControllerActionTable {
         return $event->getSubject()->renderElement('../ControllerAction/table_with_dropdown', ['attr' => $attr]);
     }
 
-    public function onUpdateFieldAreaId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldAreaId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         $entity = $attr['entity'];
         if ($entity->institution_id != 0) {
@@ -556,7 +555,7 @@ class ExaminationCentresTable extends ControllerActionTable {
         return $attr;
     }
 
-    public function onUpdateFieldInstitutionType(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldInstitutionType(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'add') {
             $attr['options'] = $this->Institutions->Types
@@ -570,7 +569,7 @@ class ExaminationCentresTable extends ControllerActionTable {
         return $attr;
     }
 
-    public function onUpdateFieldAddAllInstitutions(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldAddAllInstitutions(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'add') {
             $institutionOptions = $this->Institutions->find('NotExamCentres');
@@ -603,7 +602,7 @@ class ExaminationCentresTable extends ControllerActionTable {
         }
     }
 
-    public function addOnChangeAddAllInstitutions(Event $event, Entity $entity, ArrayObject $data, ArrayObject $options)
+    public function addOnChangeAddAllInstitutions(EventInterface $event, Entity $entity, ArrayObject $data, ArrayObject $options)
     {
         //POCOR-8674 start
         // if (array_key_exists($this->getAlias(), $data)) {
@@ -620,7 +619,7 @@ class ExaminationCentresTable extends ControllerActionTable {
         //POCOR-8674 end
     }
 
-    public function onUpdateFieldInstitutions(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldInstitutions(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'add') {
             //POCOR-8674 start
@@ -674,7 +673,7 @@ class ExaminationCentresTable extends ControllerActionTable {
     }
 
 
-    public function onUpdateFieldCreateAs(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldCreateAs(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'add') {
             $attr['onChangeReload'] = true;
@@ -689,7 +688,7 @@ class ExaminationCentresTable extends ControllerActionTable {
         return $attr;
     }
 
-    public function addBeforePatch(Event $event, Entity $entity, ArrayObject $requestData, ArrayObject $patchOptions, ArrayObject $extra)
+    public function addBeforePatch(EventInterface $event, Entity $entity, ArrayObject $requestData, ArrayObject $patchOptions, ArrayObject $extra)
     {
         $extra['redirect']['action'] = 'ExamCentres';
 
@@ -707,7 +706,7 @@ class ExaminationCentresTable extends ControllerActionTable {
         }
     }
 
-    public function addBeforeSave(Event $event, $entity, $requestData, $extra)
+    public function addBeforeSave(EventInterface $event, $entity, $requestData, $extra)
     {
         $process = function ($model, $entity) use ($requestData) {
 
@@ -725,7 +724,7 @@ class ExaminationCentresTable extends ControllerActionTable {
                         $requestData['postal_code'] = $institutionRecord->postal_code;
                         $requestData['contact_person'] = $institutionRecord->contact_person;
                         $requestData['telephone'] = isset($institutionRecord->telephone) ? $institutionRecord->telephone : '';
-                        $requestData['fax'] = $institutionRecord->fax;
+                      //  $requestData['fax'] = $institutionRecord->fax;
                         $requestData['email'] = $institutionRecord->email;
                         $requestData['website'] = $institutionRecord->website;
                         $newEntity = $model->newEntity($requestData->getArrayCopy());
@@ -750,7 +749,7 @@ class ExaminationCentresTable extends ControllerActionTable {
                         $specialNeedIds = array_column($requestData[$model->getAlias()]['examination_centre_special_needs'], 'special_need_type_id');
                     }
                     // put special needs into System Processes params
-                    $SystemProcesses = TableRegistry::get('SystemProcesses');
+                    $SystemProcesses = TableRegistry::getTableLocator()->get('SystemProcesses');
                     $name = 'AddAllInstitutionsExamCentre';
                     $pid = '';
                     $processModel = $model->getRegistryAlias();
@@ -791,7 +790,7 @@ class ExaminationCentresTable extends ControllerActionTable {
         }
     }
 
-    public function deleteOnInitialize(Event $event, Entity $entity, Query $query, ArrayObject $extra)
+    public function deleteOnInitialize(EventInterface $event, Entity $entity, Query $query, ArrayObject $extra)
     {
         $extra['excludedModels'] = [
             $this->ExaminationCentreSpecialNeeds->getAlias(), $this->ExaminationCentreRooms->getAlias()
@@ -822,7 +821,7 @@ class ExaminationCentresTable extends ControllerActionTable {
 
                 } else {
                     /*POCOR-5737 starts*/
-                    $SystemProcesses = TableRegistry::get('SystemProcesses');
+                    $SystemProcesses = TableRegistry::getTableLocator()->get('SystemProcesses');
                     $getCentreTypeId = $SystemProcesses->find()
                                     ->where([$SystemProcesses->aliasField('name') => 'AddAllInstitutionsExamCentre'])
                                     ->order([$SystemProcesses->aliasField('created') => 'DESC'])
@@ -844,7 +843,7 @@ class ExaminationCentresTable extends ControllerActionTable {
         }
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize=true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize=true)
     {
         if ($field == 'create_as') {
             return __('Created As');
@@ -878,8 +877,6 @@ class ExaminationCentresTable extends ControllerActionTable {
             return __('Contact Person');
         }elseif ($field == 'telephone') {
             return __('Telephone');
-        }elseif ($field == 'fax') {
-            return __('Fax');
         }elseif ($field == 'email') {
             return __('Email');
         }elseif ($field == 'website') {

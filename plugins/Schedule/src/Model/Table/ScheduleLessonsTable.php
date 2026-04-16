@@ -4,7 +4,7 @@ namespace Schedule\Model\Table;
 use ArrayObject;
 use App\Model\Table\ControllerActionTable;
 use Cake\Datasource\ResultSetInterface;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\ORM\Entity;
 use Cake\ORM\Query;
 use Cake\ORM\TableRegistry;
@@ -70,6 +70,7 @@ class ScheduleLessonsTable extends ControllerActionTable
     public function findAllLessons(Query $query, array $options)
     {
         $timetableId = $options['institution_schedule_timetable_id'];
+        \Cake\Log\Log::debug('@ScheduleLessonsTable::findAllLessons timetableId=' . json_encode($timetableId) . ' options=' . json_encode($options)); //[TEMP-LOG]
 
         $query
             ->contain([
@@ -84,7 +85,12 @@ class ScheduleLessonsTable extends ControllerActionTable
             ])
             ->where([
                 $this->aliasField('institution_schedule_timetable_id') => $timetableId
-            ]);
+            ])
+            ->formatResults(function ($results) use ($timetableId) { //[TEMP-LOG]
+                $arr = $results->toArray(); //[TEMP-LOG]
+                \Cake\Log\Log::debug('@ScheduleLessonsTable::findAllLessons OUTPUT timetableId=' . json_encode($timetableId) . ' rowCount=' . count($arr)); //[TEMP-LOG]
+                return $arr; //[TEMP-LOG]
+            }); //[TEMP-LOG]
 
         return $query;
     }
@@ -93,7 +99,7 @@ class ScheduleLessonsTable extends ControllerActionTable
     {
         $intervalId = $options['institution_schedule_interval_id'];
         $staffId = $options['staff_id'];
-        $scheduleTimeTable = TableRegistry::get('Schedule.ScheduleTimetables')
+        $scheduleTimeTable = TableRegistry::getTableLocator()->get('Schedule.ScheduleTimetables')
                 ->find()
                 ->where(['institution_schedule_interval_id'=>$intervalId,'status'=>  self::PUBLISH])
                 ->disableHydration() // POCOR-8533
@@ -130,7 +136,7 @@ class ScheduleLessonsTable extends ControllerActionTable
     {
         $intervalId = $options['institution_schedule_interval_id'];
         $studentId = $options['student_id'];
-        $ScheduleTimeslots = TableRegistry::get('Schedule.ScheduleTimeslots')
+        $ScheduleTimeslots = TableRegistry::getTableLocator()->get('Schedule.ScheduleTimeslots')
                 ->find('list',['id'])
                 ->select('id')
                 //->where(['institution_schedule_interval_id'=>$intervalId])

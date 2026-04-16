@@ -4,7 +4,7 @@ namespace Institution\Model\Table;
 use App\Model\Table\ControllerActionTable;
 use App\Model\Traits\OptionsTrait;
 use ArrayObject;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\I18n\Date;
 use Cake\Http\ServerRequest;
 use Cake\ORM\Entity;
@@ -39,7 +39,8 @@ class LandsTable extends ControllerActionTable
 
         $this->belongsTo('LandStatuses', ['className' => 'Infrastructure.InfrastructureStatuses']);
         $this->belongsTo('Institutions', ['className' => 'Institution.Institutions']);
-        $this->belongsTo('AcademicPeriods', ['className' => 'AcademicPeriod.AcademicPeriods']);
+        // POCOR-9458 - Removed academic_period_id from scope due to field removal from table
+        //$this->belongsTo('AcademicPeriods', ['className' => 'AcademicPeriod.AcademicPeriods']);
         $this->belongsTo('LandTypes', ['className' => 'Infrastructure.LandTypes']);
         $this->belongsTo('InfrastructureOwnership', ['className' => 'FieldOption.InfrastructureOwnerships']);
         $this->belongsTo('InfrastructureConditions', ['className' => 'FieldOption.InfrastructureConditions']);
@@ -63,7 +64,7 @@ class LandsTable extends ControllerActionTable
         // ]);
         $this->addBehavior('Institution.InfrastructureShift');
 
-        $this->Levels = TableRegistry::get('Infrastructure.InfrastructureLevels');
+        $this->Levels = TableRegistry::getTableLocator()->get('Infrastructure.InfrastructureLevels');
         $this->levelOptions = $this->Levels->find('list')->toArray();
         $this->accessibilityOptions = $this->getSelectOptions('InstitutionAssets.accessibility');
         $this->accessibilityTooltip = $this->getMessage('InstitutionInfrastructures.accessibilityOption');
@@ -86,19 +87,22 @@ class LandsTable extends ControllerActionTable
             ->allowEmpty('name')
             ->add('code', [
                 'ruleUnique' => [
-                    'rule' => ['validateUnique', ['scope' => ['start_date', 'institution_id', 'academic_period_id']]],
+                    // POCOR-9458 - Removed academic_period_id from scope due to field removal from table
+                    'rule' => ['validateUnique', ['scope' => ['start_date', 'institution_id']]],
                     'provider' => 'table'
                 ]
             ])
             ->add('start_date', [
-                'ruleInAcademicPeriod' => [
-                    'rule' => ['inAcademicPeriod', 'academic_period_id', []]
-                ]
+                // POCOR-9458 - Commented out due to academic_period_id field removal from table
+                // 'ruleInAcademicPeriod' => [
+                //     'rule' => ['inAcademicPeriod', 'academic_period_id', []]
+                // ]
             ])
             ->add('end_date', [
-                'ruleInAcademicPeriod' => [
-                    'rule' => ['inAcademicPeriod', 'academic_period_id', []]
-                ],
+                // POCOR-9458 - Commented out due to academic_period_id field removal from table
+                // 'ruleInAcademicPeriod' => [
+                //     'rule' => ['inAcademicPeriod', 'academic_period_id', []]
+                // ],
                 'ruleCompareDateReverse' => [
                     'rule' => ['compareDateReverse', 'start_date', true]
                 ]
@@ -140,23 +144,24 @@ class LandsTable extends ControllerActionTable
     public function implementedEvents(): array
     {
         $events = parent::implementedEvents();
-        $events['Model.AcademicPeriods.afterSave'] = 'academicPeriodAfterSave';
+        // POCOR-9458 - Commented out due to academic_period_id field removal from table
+        // $events['Model.AcademicPeriods.afterSave'] = 'academicPeriodAfterSave';
 
         return $events;
     }
 
-    public function beforeAction(Event $event, ArrayObject $extra)
+    public function beforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->Navigation->substituteCrumb(__('Institution Lands'), __('Institution Lands'));
         $this->field('name', ['visible' => false]);
     }
 
-    public function beforeMarshal(Event $event, ArrayObject $data, ArrayObject $options)
+    public function beforeMarshal(EventInterface $event, ArrayObject $data, ArrayObject $options)
     {
         $data['name'] = $data['code'];
     }
 
-    public function beforeSave(Event $event, Entity $entity, ArrayObject $options)
+    public function beforeSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         if (!$entity->isNew() && $entity->has('change_type')) {
             $editType = $entity->change_type;
@@ -170,7 +175,7 @@ class LandsTable extends ControllerActionTable
         }
     }
 
-    public function afterSave(Event $event, Entity $entity, ArrayObject $options)
+    public function afterSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         // logic to copy custom fields (general only) where new land is created when change in land type
         if ($entity->isNew()) {
@@ -191,7 +196,7 @@ class LandsTable extends ControllerActionTable
         }
     }
 
-    public function onGetCode(Event $event, Entity $entity)
+    public function onGetCode(EventInterface $event, Entity $entity)
     {
         $institutionId = $this->request->getParam('institutionId');
         $params = $this->getQueryString();
@@ -212,17 +217,17 @@ class LandsTable extends ControllerActionTable
         return $event->getSubject()->HtmlField->link($entity->code, $url);
     }
 
-    public function onGetInfrastructureLevel(Event $event, Entity $entity)
+    public function onGetInfrastructureLevel(EventInterface $event, Entity $entity)
     {
         return $this->levelOptions[$this->landLevel];
     }
 
-    public function onGetAccessibility(Event $event, Entity $entity)
+    public function onGetAccessibility(EventInterface $event, Entity $entity)
     {
         return $this->accessibilityOptions[$entity->accessibility];
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize = true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize = true)
     {
         if ($field == 'institution_id') {
             return __('Owner');
@@ -231,7 +236,7 @@ class LandsTable extends ControllerActionTable
         }
     }
 
-    public function onUpdateActionButtons(Event $event, Entity $entity, array $buttons)
+    public function onUpdateActionButtons(EventInterface $event, Entity $entity, array $buttons)
     {
         $buttons = parent::onUpdateActionButtons($event, $entity, $buttons);
 
@@ -245,7 +250,7 @@ class LandsTable extends ControllerActionTable
         return $buttons;
     }
 
-    public function indexBeforeAction(Event $event, ArrayObject $extra)
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->landLevel = $this->Levels->getFieldByCode('LAND', 'id');
         $this->setFieldOrder(['code', 'name', 'institution_id', 'infrastructure_level', 'land_type_id', 'land_status_id']);
@@ -261,7 +266,8 @@ class LandsTable extends ControllerActionTable
         $this->field('start_year', ['visible' => false]);
         $this->field('end_date', ['visible' => false]);
         $this->field('end_year', ['visible' => false]);
-        $this->field('academic_period_id', ['visible' => false]);
+        // POCOR-9458 - Commented out due to academic_period_id field removal from table
+        // $this->field('academic_period_id', ['visible' => false]);
         $this->field('infrastructure_condition_id', ['visible' => false]);
         $this->field('previous_institution_land_id', ['visible' => false]);
 
@@ -270,7 +276,7 @@ class LandsTable extends ControllerActionTable
 
     }
 
-    public function indexBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function indexBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
         // get the list of owner institution id
         $ownerInstitutionIds = $this->getOwnerInstitutionId();
@@ -281,10 +287,10 @@ class LandsTable extends ControllerActionTable
             $query->where($conditions, [], true);
         }
 
-        // Academic Period
-        list($periodOptions, $selectedPeriod) = array_values($this->getPeriodOptions());
-        $query->where([$this->aliasField('academic_period_id') => $selectedPeriod]);
-        $this->controller->set(compact('periodOptions', 'selectedPeriod'));
+        // POCOR-9458 - Academic Period functionality commented out due to academic_period_id field removal from table
+        // list($periodOptions, $selectedPeriod) = array_values($this->getPeriodOptions());
+        // $query->where([$this->aliasField('academic_period_id') => $selectedPeriod]);
+        // $this->controller->set(compact('periodOptions', 'selectedPeriod'));
         // End
 
         // Land Types
@@ -321,7 +327,7 @@ class LandsTable extends ControllerActionTable
         ];
     }
 
-    public function indexAfterAction(Event $event, Query $query, ResultSet $data, ArrayObject $extra)
+    public function indexAfterAction(EventInterface $event, Query $query, ResultSet $data, ArrayObject $extra)
     {
         $session = $this->request->getSession();
 
@@ -333,12 +339,14 @@ class LandsTable extends ControllerActionTable
         }
     }
 
-    public function viewEditBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function viewEditBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
-        $query->contain(['AcademicPeriods', 'LandTypes', 'InfrastructureConditions']);
+        // POCOR-9458 - Commented out due to academic_period_id field removal from table
+        // $query->contain(['AcademicPeriods', 'LandTypes', 'InfrastructureConditions']);
+        $query->contain(['LandTypes', 'InfrastructureConditions']);
     }
 
-    public function editBeforeAction(Event $event, ArrayObject $extra)
+    public function editBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $session = $this->request->getSession();
 
@@ -350,7 +358,7 @@ class LandsTable extends ControllerActionTable
         }
     }
 
-    public function editAfterQuery(Event $event, Entity $entity, ArrayObject $extra)
+    public function editAfterQuery(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         list($isEditable, $isDeletable) = array_values($this->checkIfCanEditOrDelete($entity));
 
@@ -390,7 +398,7 @@ class LandsTable extends ControllerActionTable
         }
     }
 
-    public function deleteOnInitialize(Event $event, Entity $entity, Query $query, ArrayObject $extra)
+    public function deleteOnInitialize(EventInterface $event, Entity $entity, Query $query, ArrayObject $extra)
     {
         list($isEditable, $isDeletable) = array_values($this->checkIfCanEditOrDelete($entity));
 
@@ -420,28 +428,35 @@ class LandsTable extends ControllerActionTable
 
         // check if the same land is copy from / copy to other academic period, then not allow user to delete
         //POCOR-5330 starts
-        $currentAcademicPeriodId = $this->AcademicPeriods->getCurrent();
-        $this->currentAcademicPeriod = $this->AcademicPeriods->get($currentAcademicPeriodId);
-        $resultQuery = $this->find()->where([$this->aliasField('academic_period_id') => $currentAcademicPeriodId]);
+        // POCOR-9458 - Commented out due to academic_period_id field removal from table
+        // $currentAcademicPeriodId = $this->AcademicPeriods->getCurrent();
+        // $this->currentAcademicPeriod = $this->AcademicPeriods->get($currentAcademicPeriodId);
+        // $resultQuery = $this->find()->where([$this->aliasField('academic_period_id') => $currentAcademicPeriodId]);
+        $resultQuery = $this->find();
         //POCOR-5330 ends
         $results = $resultQuery
             ->select([
-                'academic_period_name' => 'AcademicPeriods.name',
+                // POCOR-9458 - Commented out due to academic_period_id field removal from table
+                // 'academic_period_name' => 'AcademicPeriods.name',
                 'count' => $resultQuery->func()->count($this->aliasField('id'))
             ])
-            ->contain(['AcademicPeriods'])
+            // POCOR-9458 - Commented out due to academic_period_id field removal from table
+            // ->contain(['AcademicPeriods'])
             ->where([
                 $this->aliasField('code') => $entity->code,
                 $this->aliasField('land_status_id') => $inUseId,
                 $this->aliasField('id <> ') => $entity->id
             ])
-            ->group($this->aliasField('academic_period_id'))
+            // POCOR-9458 - Commented out due to academic_period_id field removal from table
+            // ->group($this->aliasField('academic_period_id'))
             ->order([$this->aliasField('start_date')])
             ->all();
 
         if (!$results->isEmpty()) {
             foreach ($results as $obj) {
-                $title = $this->getAlias() . ' - ' . $obj->academic_period_name;
+                // POCOR-9458 - Modified due to academic_period_id field removal from table
+                // $title = $this->getAlias() . ' - ' . $obj->academic_period_name;
+                $title = $this->getAlias();
                 $extra['associatedRecords'][] = [
                     'model' => $title,
                     'count' => $obj->count
@@ -464,25 +479,25 @@ class LandsTable extends ControllerActionTable
         // end
     }
 
-    public function addEditBeforeAction(Event $event, ArrayObject $extra)
+    public function addEditBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $toolbarElements = $this->addBreadcrumbElement();
         $this->controller->set('toolbarElements', $toolbarElements);
     }
 
-    public function viewAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function viewAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         $this->setupFields($entity);
         $toolbarElements = $this->addBreadcrumbElement();
         $this->controller->set('toolbarElements', $toolbarElements);
     }
 
-    public function addEditAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function addEditAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         $this->setupFields($entity);
     }
 
-    public function editAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function editAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         $selectedEditType = $this->request->getQuery('edit_type');
         if ($selectedEditType == self::END_OF_USAGE || $selectedEditType == self::CHANGE_IN_TYPE) {
@@ -494,7 +509,7 @@ class LandsTable extends ControllerActionTable
         }
     }
 
-    public function onUpdateFieldChangeType(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldChangeType(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'view' || $action == 'add') {
             $attr['visible'] = false;
@@ -517,7 +532,7 @@ class LandsTable extends ControllerActionTable
         return $attr;
     }
 
-    public function onUpdateFieldLandStatusId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldLandStatusId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'view') {
             $attr['type'] = 'select';
@@ -529,28 +544,29 @@ class LandsTable extends ControllerActionTable
         return $attr;
     }
 
-    public function onUpdateFieldAcademicPeriodId(Event $event, array $attr, $action, ServerRequest $request)
-    {
-        if ($action == 'add') {
-            $currentAcademicPeriodId = $this->AcademicPeriods->getCurrent();
-            $this->currentAcademicPeriod = $this->AcademicPeriods->get($currentAcademicPeriodId);
+    // POCOR-9458 - onUpdateFieldAcademicPeriodId method commented out due to academic_period_id field removal from table
+    // public function onUpdateFieldAcademicPeriodId(Event $event, array $attr, $action, ServerRequest $request)
+    // {
+    //     if ($action == 'add') {
+    //         $currentAcademicPeriodId = $this->AcademicPeriods->getCurrent();
+    //         $this->currentAcademicPeriod = $this->AcademicPeriods->get($currentAcademicPeriodId);
+    //
+    //         $attr['type'] = 'readonly';
+    //         $attr['value'] = $currentAcademicPeriodId;
+    //         $attr['attr']['value'] = $this->currentAcademicPeriod->name;
+    //     } elseif ($action == 'edit') {
+    //         $entity = $attr['entity'];
+    //         $this->currentAcademicPeriod = $entity->academic_period;
+    //
+    //         $attr['type'] = 'readonly';
+    //         $attr['value'] = $entity->academic_period->id;
+    //         $attr['attr']['value'] = $entity->academic_period->name;
+    //     }
+    //
+    //     return $attr;
+    // }
 
-            $attr['type'] = 'readonly';
-            $attr['value'] = $currentAcademicPeriodId;
-            $attr['attr']['value'] = $this->currentAcademicPeriod->name;
-        } elseif ($action == 'edit') {
-            $entity = $attr['entity'];
-            $this->currentAcademicPeriod = $entity->academic_period;
-
-            $attr['type'] = 'readonly';
-            $attr['value'] = $entity->academic_period->id;
-            $attr['attr']['value'] = $entity->academic_period->name;
-        }
-
-        return $attr;
-    }
-
-    public function onUpdateFieldCode(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldCode(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'add') {
             $parentId = $request->getQuery('parent');
@@ -565,7 +581,7 @@ class LandsTable extends ControllerActionTable
         return $attr;
     }
 
-    public function onUpdateFieldName(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldName(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'edit') {
             $selectedEditType = $request->getQuery('edit_type');
@@ -577,7 +593,7 @@ class LandsTable extends ControllerActionTable
         return $attr;
     }
 
-    public function onUpdateFieldLandTypeId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldLandTypeId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'add') {
             $landTypeOptions = $this->LandTypes
@@ -609,7 +625,7 @@ class LandsTable extends ControllerActionTable
         return $attr;
     }
 
-    public function onUpdateFieldStartDate(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldStartDate(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'add') {
             $startDate = $this->currentAcademicPeriod->start_date->format('d-m-Y');
@@ -633,7 +649,7 @@ class LandsTable extends ControllerActionTable
         return $attr;
     }
 
-    public function onUpdateFieldEndDate(Event $event, array $attr, $action, Request $request)
+    public function onUpdateFieldEndDate(EventInterface $event, array $attr, $action, Request $request)
     {
         if ($action == 'view') {
             $attr['visible'] = false;
@@ -670,7 +686,7 @@ class LandsTable extends ControllerActionTable
         return $attr;
     }
 
-    public function onUpdateFieldAccessibility(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldAccessibility(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'edit' || $action == 'add') {
             $attr['options'] = $this->accessibilityOptions;
@@ -679,7 +695,7 @@ class LandsTable extends ControllerActionTable
         }
     }
 
-    public function onUpdateFieldInfrastructureConditionId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldInfrastructureConditionId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'edit') {
             $selectedEditType = $request->getQuery('edit_type');
@@ -691,7 +707,7 @@ class LandsTable extends ControllerActionTable
         return $attr;
     }
 
-    public function onUpdateFieldInfrastructureOwnershipId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldInfrastructureOwnershipId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'edit') {
             $selectedEditType = $request->getQuery('edit_type');
@@ -703,7 +719,7 @@ class LandsTable extends ControllerActionTable
         return $attr;
     }
 
-    public function onUpdateFieldYearAcquired(Event $event, array $attr, $action, Request $request)
+    public function onUpdateFieldYearAcquired(EventInterface $event, array $attr, $action, Request $request)
     {
         if ($action == 'add') {
             $attr['options'] = $this->getYearOptionsByConfig();
@@ -720,7 +736,7 @@ class LandsTable extends ControllerActionTable
         return $attr;
     }
 
-    public function onUpdateFieldYearDisposed(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldYearDisposed(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'add') {
             $attr['options'] = $this->getYearOptionsByConfig();
@@ -737,7 +753,7 @@ class LandsTable extends ControllerActionTable
         return $attr;
     }
 
-    public function onUpdateFieldArea(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldArea(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'edit') {
             $selectedEditType = $request->getQuery('edit_type');
@@ -749,7 +765,7 @@ class LandsTable extends ControllerActionTable
         return $attr;
     }
 
-    public function onUpdateFieldNewLandType(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldNewLandType(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'edit') {
             $entity = $attr['entity'];
@@ -773,7 +789,7 @@ class LandsTable extends ControllerActionTable
         return $attr;
     }
 
-    public function onUpdateFieldNewStartDate(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldNewStartDate(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'edit') {
             $entity = $attr['entity'];
@@ -807,7 +823,7 @@ class LandsTable extends ControllerActionTable
         return $attr;
     }
 
-    public function onUpdateFieldInstitutionId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldInstitutionId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'index' || $action == 'view') {
             if (!empty($this->getOwnerInstitutionId())) {
@@ -818,7 +834,7 @@ class LandsTable extends ControllerActionTable
         return $attr;
     }
 
-    public function addEditOnChangeLandType(Event $event, Entity $entity, ArrayObject $data, ArrayObject $options)
+    public function addEditOnChangeLandType(EventInterface $event, Entity $entity, ArrayObject $data, ArrayObject $options)
     {
         $request = $this->request;
         unset($request->getQuery['type']);
@@ -841,12 +857,14 @@ class LandsTable extends ControllerActionTable
     private function setupFields(Entity $entity)
     {
         $this->setFieldOrder([
-            'change_type', 'academic_period_id', 'institution_id', 'code', 'name', 'land_type_id', 'land_status_id', 'area', 'infrastructure_ownership_id', 'year_acquired', 'year_disposed', 'start_date', 'start_year', 'end_date', 'end_year', 'infrastructure_condition_id', 'previous_institution_land_id', 'new_land_type', 'new_start_date'
+            // POCOR-9458 - Removed academic_period_id from field order due to field removal from table
+            'change_type', 'institution_id', 'code', 'name', 'land_type_id', 'land_status_id', 'area', 'infrastructure_ownership_id', 'year_acquired', 'year_disposed', 'start_date', 'start_year', 'end_date', 'end_year', 'infrastructure_condition_id', 'previous_institution_land_id', 'new_land_type', 'new_start_date'
         ]);
 
         $this->field('change_type');
         $this->field('land_status_id', ['type' => 'hidden']);
-        $this->field('academic_period_id', ['entity' => $entity]);
+        // POCOR-9458 - Commented out due to academic_period_id field removal from table
+        // $this->field('academic_period_id', ['entity' => $entity]);
         $this->field('institution_id');
         $this->field('code');
         $this->field('name');
@@ -1095,58 +1113,61 @@ class LandsTable extends ControllerActionTable
     public function findInUse(Query $query, array $options)
     {
         $institutionId = isset($options['institution_id']) ? $options['institution_id'] : null;
-        $academicPeriodId = isset($options['academic_period_id']) ? $options['academic_period_id'] : null;
+        // POCOR-9458 - Commented out due to academic_period_id field removal from table
+        // $academicPeriodId = isset($options['academic_period_id']) ? $options['academic_period_id'] : null;
         $inUseId = $this->LandStatuses->getIdByCode('IN_USE');
 
         $query->where([
             $this->aliasField('institution_id') => $institutionId,
-            $this->aliasField('academic_period_id') => $academicPeriodId,
+            // POCOR-9458 - Commented out due to academic_period_id field removal from table
+            // $this->aliasField('academic_period_id') => $academicPeriodId,
             $this->aliasField('land_status_id') => $inUseId
         ]);
 
         return $query;
     }
 
-    public function academicPeriodAfterSave(Event $event, Entity $academicPeriodEntity)
+    // POCOR-9458 - academicPeriodAfterSave method commented out due to academic_period_id field removal from table
+    // public function academicPeriodAfterSave(Event $event, Entity $academicPeriodEntity)
+    // {
+    //     $academicPeriodId = $academicPeriodEntity->id;
+    //
+    //     if (!$academicPeriodEntity->isNew()) {
+    //         $newStartDate = $academicPeriodEntity->start_date;
+    //         $newEndDate = $academicPeriodEntity->end_date;
+    //         $originalArray = $academicPeriodEntity->extractOriginal(['start_date', 'end_date']);
+    //         $originalStartDate = $originalArray['start_date'];
+    //         $originalEndDate = $originalArray['end_date'];
+    //
+    //         if ($newStartDate >= $originalStartDate) {
+    //             // if new start date is later than original start date, update start date
+    //             $this->query()
+    //                 ->update()
+    //                 ->set(['start_date' => $newStartDate])
+    //                 ->where([
+    //                     'academic_period_id' => $academicPeriodId,
+    //                     'start_date' . ' <= ' => $newStartDate->format('Y-m-d')
+    //                 ])
+    //                 ->execute();
+    //         }
+    //
+    //         if ($newEndDate <= $originalEndDate) {
+    //             // if new end date is earlier than original end date, update end date
+    //             $this->query()
+    //                 ->update()
+    //                 ->set(['end_date' => $newEndDate])
+    //                 ->where([
+    //                     'academic_period_id' => $academicPeriodId,
+    //                     'end_date' . ' >= ' => $newEndDate->format('Y-m-d')
+    //                 ])
+    //                 ->execute();
+    //         }
+    //     }
+    // }
+
+    public function onExcelBeforeStart(EventInterface $event, ArrayObject $settings, ArrayObject $sheets)
     {
-        $academicPeriodId = $academicPeriodEntity->id;
-
-        if (!$academicPeriodEntity->isNew()) {
-            $newStartDate = $academicPeriodEntity->start_date;
-            $newEndDate = $academicPeriodEntity->end_date;
-            $originalArray = $academicPeriodEntity->extractOriginal(['start_date', 'end_date']);
-            $originalStartDate = $originalArray['start_date'];
-            $originalEndDate = $originalArray['end_date'];
-
-            if ($newStartDate >= $originalStartDate) {
-                // if new start date is later than original start date, update start date
-                $this->query()
-                    ->update()
-                    ->set(['start_date' => $newStartDate])
-                    ->where([
-                        'academic_period_id' => $academicPeriodId,
-                        'start_date' . ' <= ' => $newStartDate->format('Y-m-d')
-                    ])
-                    ->execute();
-            }
-
-            if ($newEndDate <= $originalEndDate) {
-                // if new end date is earlier than original end date, update end date
-                $this->query()
-                    ->update()
-                    ->set(['end_date' => $newEndDate])
-                    ->where([
-                        'academic_period_id' => $academicPeriodId,
-                        'end_date' . ' >= ' => $newEndDate->format('Y-m-d')
-                    ])
-                    ->execute();
-            }
-        }
-    }
-
-    public function onExcelBeforeStart(Event $event, ArrayObject $settings, ArrayObject $sheets)
-    {
-        $infrastructureLevels = TableRegistry::get('Infrastructure.InfrastructureLevels');
+        $infrastructureLevels = TableRegistry::getTableLocator()->get('Infrastructure.InfrastructureLevels');
         $infrastructureLevelsData = $infrastructureLevels
             ->find()
             ->toArray();
@@ -1185,7 +1206,7 @@ class LandsTable extends ControllerActionTable
 
     }
 
-    public function onExcelGetAccessibility(Event $event, Entity $entity)
+    public function onExcelGetAccessibility(EventInterface $event, Entity $entity)
     {
 
         $accessibility = '';
@@ -1197,7 +1218,7 @@ class LandsTable extends ControllerActionTable
         return $accessibility;
     }
 
-    public function onExcelUpdateFields(Event $event, ArrayObject $settings, $fields)
+    public function onExcelUpdateFields(EventInterface $event, ArrayObject $settings, $fields)
     {
         $requestData = json_decode($settings['process']['params']);
         $infrastructureLevel  = $requestData->infrastructure_level;
@@ -1365,8 +1386,8 @@ class LandsTable extends ControllerActionTable
             ];
         }//POCOR-6263 ends
         /*POCOR-6264 starts*/
-        $customModules = TableRegistry::get('CustomField.CustomModules');
-        $InfrastructureCustomFields = TableRegistry::get('Infrastructure.LandCustomFields');
+        $customModules = TableRegistry::getTableLocator()->get('CustomField.CustomModules');
+        $InfrastructureCustomFields = TableRegistry::getTableLocator()->get('Infrastructure.LandCustomFields');
         if ($landType->name == 'Land') {
             $customFieldData =  $InfrastructureCustomFields->find()
                         ->select([
@@ -1446,30 +1467,31 @@ class LandsTable extends ControllerActionTable
         $fields->exchangeArray($newFields);
     }
 
-    public function onExcelBeforeQuery(Event $event, ArrayObject $settings, Query $query)
+    public function onExcelBeforeQuery(EventInterface $event, ArrayObject $settings, Query $query)
     {
-        if (is_null($this->request->getQuery('period_id'))) {
-           // $this->request->getQuery['period_id'] = $this->AcademicPeriods->getCurrent();
-            $this->request = $this->request->withQueryParams(['period_id' => $this->AcademicPeriods->getCurrent()]);
-        }
-
-        $academicPeriodId = $this->request->getQuery('period_id');
+        // POCOR-9458 - Commented out due to academic_period_id field removal from table
+        // if (is_null($this->request->getQuery('period_id'))) {
+        //    // $this->request->getQuery['period_id'] = $this->AcademicPeriods->getCurrent();
+        //     $this->request = $this->request->withQueryParams(['period_id' => $this->AcademicPeriods->getCurrent()]);
+        // }
+        //
+        // $academicPeriodId = $this->request->getQuery('period_id');
         $session = $this->request->getSession();
         //$institutionId = $session->read('Institution.Institutions.id');
         $institutionId = $this->getQueryString('institution_id');
-        $institutionLands = TableRegistry::get('Institution.InstitutionLands');
-        $institutionFloors = TableRegistry::get('Institution.InstitutionFloors');
-        $institutionBuildings = TableRegistry::get('Institution.InstitutionBuildings');
-        $institutionRooms = TableRegistry::get('Institution.InstitutionRooms');
-        $buildingTypes = TableRegistry::get('Infrastructure.BuildingTypes');
-        $roomTypes = TableRegistry::get('Infrastructure.RoomTypes');//POCOR-6263
-        $infrastructureCondition = TableRegistry::get('FieldOption.InfrastructureConditions');
-        $infrastructureStatus = TableRegistry::get('Infrastructure.InfrastructureStatuses');
-        $institutionStatus = TableRegistry::get('Institution.Statuses');
-        $infrastructureOwnerships = TableRegistry::get('FieldOption.InfrastructureOwnerships');
-        $infrastructureLevels = TableRegistry::get('Infrastructure.InfrastructureLevels');
-        $areas = TableRegistry::get('Area.Areas');
-        $institutions = TableRegistry::get('institution.institutions');
+        $institutionLands = TableRegistry::getTableLocator()->get('Institution.InstitutionLands');
+        $institutionFloors = TableRegistry::getTableLocator()->get('Institution.InstitutionFloors');
+        $institutionBuildings = TableRegistry::getTableLocator()->get('Institution.InstitutionBuildings');
+        $institutionRooms = TableRegistry::getTableLocator()->get('Institution.InstitutionRooms');
+        $buildingTypes = TableRegistry::getTableLocator()->get('Infrastructure.BuildingTypes');
+        $roomTypes = TableRegistry::getTableLocator()->get('Infrastructure.RoomTypes');//POCOR-6263
+        $infrastructureCondition = TableRegistry::getTableLocator()->get('FieldOption.InfrastructureConditions');
+        $infrastructureStatus = TableRegistry::getTableLocator()->get('Infrastructure.InfrastructureStatuses');
+        $institutionStatus = TableRegistry::getTableLocator()->get('Institution.Statuses');
+        $infrastructureOwnerships = TableRegistry::getTableLocator()->get('FieldOption.InfrastructureOwnerships');
+        $infrastructureLevels = TableRegistry::getTableLocator()->get('Infrastructure.InfrastructureLevels');
+        $areas = TableRegistry::getTableLocator()->get('Area.Areas');
+        $institutions = TableRegistry::getTableLocator()->get('institution.institutions');
 
         $sheetData = $settings['sheet']['sheetData'];
         $landType = $sheetData['institution_land_type'];
@@ -1481,13 +1503,17 @@ class LandsTable extends ControllerActionTable
             //POCOR-7423 start
             if (!empty($ownerInstitutionIds)) {
                 $conditions[$this->aliasField('institution_id IN ')] = $ownerInstitutionIds;
-                $conditions[$this->aliasField('academic_period_id')] = $academicPeriodId;
+                // POCOR-9458 - Commented out due to academic_period_id field removal from table
+                // $conditions[$this->aliasField('academic_period_id')] = $academicPeriodId;
             }
             else if (!empty($institutionId)) {
                 $conditions[$this->aliasField('institution_id')] = $institutionId;
-                $conditions[$this->aliasField('academic_period_id')] = $academicPeriodId;
+                // POCOR-9458 - Commented out due to academic_period_id field removal from table
+                // $conditions[$this->aliasField('academic_period_id')] = $academicPeriodId;
             }
            //POCOR-7423 end
+
+        
             $query
                 ->select([
                     'land_infrastructure_code'=>$this->aliasField('code'),
@@ -1531,7 +1557,8 @@ class LandsTable extends ControllerActionTable
                 // //shift
                 ->LeftJoin(['InstitutionShifts' => 'institution_shifts'],[
                     $this->aliasField('institution_id').' = InstitutionShifts.institution_id',
-                    $this->aliasField('academic_period_id').' = InstitutionShifts.academic_period_id'
+                    // POCOR-9458 - Commented out due to academic_period_id field removal from table
+                    // $this->aliasField('academic_period_id').' = InstitutionShifts.academic_period_id'
                 ])
                 ->LeftJoin(['ShiftOptions' => 'shift_options'],[
                     'ShiftOptions.id = InstitutionShifts.shift_option_id'
@@ -1554,13 +1581,15 @@ class LandsTable extends ControllerActionTable
             //POCOR-7423 start
             if (!empty($ownerInstitutionIds)) {
                 $conditions['Institution'.$level.'.'.'institution_id IN '] = $ownerInstitutionIds;
-                $conditions['Institution'.$level.'.'.'academic_period_id'] = $academicPeriodId;
-                $conditions[$this->aliasField('academic_period_id')] = $academicPeriodId;
+                // POCOR-9458 - Commented out due to academic_period_id field removal from table
+                // $conditions['Institution'.$level.'.'.'academic_period_id'] = $academicPeriodId;
+                // $conditions[$this->aliasField('academic_period_id')] = $academicPeriodId;
             }
             else if(!empty($institutionId)) {
                 $conditions['Institution'.$level.'.'.'institution_id'] = $institutionId;
-                $conditions['Institution'.$level.'.'.'academic_period_id'] = $academicPeriodId;
-                $conditions[$this->aliasField('academic_period_id')] = $academicPeriodId;
+                // POCOR-9458 - Commented out due to academic_period_id field removal from table
+                // $conditions['Institution'.$level.'.'.'academic_period_id'] = $academicPeriodId;
+                // $conditions[$this->aliasField('academic_period_id')] = $academicPeriodId;
             }
             //POCOR-7423 end
             //POCOR-6263 start
@@ -1615,7 +1644,8 @@ class LandsTable extends ControllerActionTable
                 //shift
                 ->LeftJoin(['InstitutionShifts' => 'institution_shifts'],[
                     'Institution'.$level.'.'.'institution_id = InstitutionShifts.institution_id',
-                    'Institution'.$level.'.'.'academic_period_id = InstitutionShifts.academic_period_id'
+                    // POCOR-9458 - Commented out due to academic_period_id field removal from table
+                    // 'Institution'.$level.'.'.'academic_period_id = InstitutionShifts.academic_period_id'
                 ])
                 ->LeftJoin(['ShiftOptions' => 'shift_options'],[
                     'ShiftOptions.id = InstitutionShifts.shift_option_id'
@@ -1642,11 +1672,11 @@ class LandsTable extends ControllerActionTable
             ]);
             /*POCOR-6628 ends*/
         }
-
+        
         $query->formatResults(function (\Cake\Collection\CollectionInterface $results) use ($landType) {
             return $results->map(function ($row) use ($landType) {
 
-                $areas1 = TableRegistry::get('Area.Areas');
+                $areas1 = TableRegistry::getTableLocator()->get('Area.Areas');
                 $areasData = $areas1
                     ->find()
                     ->where([$areas1->aliasField('code')=>$row->area_code])
@@ -1654,9 +1684,9 @@ class LandsTable extends ControllerActionTable
                 $row['region_code'] = '';
                 $row['region_name'] = '';
                 if(!empty($areasData)){
-                    $areas = TableRegistry::get('Area.Areas');
-                    $areaLevels = TableRegistry::get('Area.AreaLevels');
-                    $institutions = TableRegistry::get('Institution.Institutions');
+                    $areas = TableRegistry::getTableLocator()->get('Area.Areas');
+                    $areaLevels = TableRegistry::getTableLocator()->get('Area.AreaLevels');
+                    $institutions = TableRegistry::getTableLocator()->get('Institution.Institutions');
                     $val = $areas
                         ->find()
                         ->select([
@@ -1686,7 +1716,7 @@ class LandsTable extends ControllerActionTable
                     }
                 }
 
-                $InfrastructureCustomFields = TableRegistry::get('Infrastructure.LandCustomFields');
+                $InfrastructureCustomFields = TableRegistry::getTableLocator()->get('Infrastructure.LandCustomFields');
 
                 if (!empty($landType->name)) {
                     $customFieldData = $InfrastructureCustomFields->find()
@@ -1714,8 +1744,8 @@ class LandsTable extends ControllerActionTable
                             $row[(string)$data->custom_field_id] = $data->text_value;
                         }
                         if(!empty($data->number_value) && $data->field_type == 'CHECKBOX') {
-                            $infrastructureCustomFieldOptions = TableRegistry::get('Infrastructure.InfrastructureCustomFieldOptions');
-                            $infrastructureCustomFields = TableRegistry::get('Infrastructure.InfrastructureCustomFields');
+                            $infrastructureCustomFieldOptions = TableRegistry::getTableLocator()->get('Infrastructure.InfrastructureCustomFieldOptions');
+                            $infrastructureCustomFields = TableRegistry::getTableLocator()->get('Infrastructure.InfrastructureCustomFields');
                             $fieldValue = $infrastructureCustomFieldOptions->find()
                                     ->select([$infrastructureCustomFieldOptions->aliasField('name')])
                                     ->innerJoin([$infrastructureCustomFields->getAlias() => $infrastructureCustomFields->getTable()],[
@@ -1743,7 +1773,7 @@ class LandsTable extends ControllerActionTable
                             unset($optVal);
                         }
                         if (!empty($data->number_value) && $data->field_type != 'CHECKBOX') {
-                            $optvalue = TableRegistry::get('Infrastructure.InfrastructureCustomFieldOptions');
+                            $optvalue = TableRegistry::getTableLocator()->get('Infrastructure.InfrastructureCustomFieldOptions');
                             if($optvalue->exists(['id'=>$data->number_value])){
                                 $fieldVal = $optvalue->get($data->number_value);
                                 if (!empty($fieldVal)) {

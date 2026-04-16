@@ -9,21 +9,25 @@ import { BehaviorSubject, Observable, Subject, throwError } from "rxjs";
 import { catchError } from "rxjs/operators";
 import { KdAlertEvent } from "openemis-styleguide-lib";
 
-import { environment } from "../../environments/environment";
+//POCOR-9594: environment URL removed — base URL derived dynamically from window.location.origin
 import urls from "./config.urls";
 
 @Injectable({ providedIn: "root" })
 export class DataService {
- 
-  // base Url to hold url for api call set in enviroment.ts file
-  baseUrl = environment.baseUrl;
+
+  //POCOR-9594: dynamic base URL — always call the same origin the browser is on
+  get apiV4BaseUrl(): string {
+    const base = localStorage.getItem('baseCoreUrl') || window.location.href;
+    return new URL('api/v4/', base).href;
+  }
+
   loginPayload = {
     // username:environment.user_name,
     // password:environment.password,
     // api_key:environment.api_key
   }
 
-  // Implementing behaviour subject for enabling and enabling and disabling next button 
+  // Implementing behaviour subject for enabling and enabling and disabling next button
   private nextBtn:BehaviorSubject<string> = new BehaviorSubject<string>('enable');
   nextBtnEvent:Observable<string> = this.nextBtn.asObservable();
 
@@ -144,57 +148,57 @@ export class DataService {
 
   login() {
     return this.httpClient
-      .post(`${this.baseUrl}/${urls.login}`, this.loginPayload, this.setHeader())
+      .post(`${this.apiV4BaseUrl}/${urls.login}`, this.loginPayload, this.setHeader())
       .pipe(catchError(this.handleError));
   }
 
   generateOtp(payload){
     return this.httpClient
     .post(
-      `${this.baseUrl}/${urls.otpGenerate}`, payload, this.setHeader())
+      `${this.apiV4BaseUrl}/${urls.otpGenerate}`, payload, this.setHeader())
       .pipe(catchError(this.handleError));
   }
 
   verifyOtp(payload){
     return this.httpClient
     .post(
-      `${this.baseUrl}/${urls.verifyOtp}`,payload,this.setHeader()
+      `${this.apiV4BaseUrl}/${urls.verifyOtp}`,payload,this.setHeader()
     )
     .pipe(catchError(this.handleError));
   }
-  
+
   getAcademicPeriod(){
     return this.httpClient
     .get(
-      `${this.baseUrl}/${urls.academicPeriods}/${urls.list}`, this.setHeader())
-      .pipe(catchError(this.handleError)); 
+      `${this.apiV4BaseUrl}/${urls.academicPeriods}/${urls.list}`, this.setHeader())
+      .pipe(catchError(this.handleError));
   }
 
   getEducationGrade(academic_period_id){
     return this.httpClient
     .get(
-      `${this.baseUrl}/${urls.educationGrades}/${urls.list}?academic_period_id=${academic_period_id}`, this.setHeader())
-      .pipe(catchError(this.handleError)); 
+      `${this.apiV4BaseUrl}/${urls.educationGrades}/${urls.list}?academic_period_id=${academic_period_id}`, this.setHeader())
+      .pipe(catchError(this.handleError));
   }
 
   getNationality(){
     return this.httpClient
     .get(
-      `${this.baseUrl}/${urls.nationalities}/${urls.list}`, this.setHeader())
+      `${this.apiV4BaseUrl}/${urls.nationalities}/${urls.list}`, this.setHeader())
       .pipe(catchError(this.handleError));
   }
 
   // getInstitutionList(){
   //   return this.httpClient
   //   .get(
-  //     `${this.baseUrl}/${urls.institution}/${urls.list}`, this.setHeader())
+  //     `${this.apiV4BaseUrl}/${urls.institution}/${urls.list}`, this.setHeader())
   //     .pipe(catchError(this.handleError));
   // }
 
   searchOpenEmisID(id){
     return this.httpClient
     .get(
-      `${this.baseUrl}/${urls.users}/${urls.openEmisId}/${id}`, this.setHeader())
+      `${this.apiV4BaseUrl}/${urls.users}/${urls.openEmisId}/${id}`, this.setHeader())
       .pipe(catchError(this.handleError))
   }
 
@@ -203,7 +207,7 @@ export class DataService {
   searchIdentityNumber(idenType, identityNumber){
     return this.httpClient
     .get(
-      `${this.baseUrl}/${urls.users}/${urls.identityTypes}/${idenType}/${identityNumber}`,this.setHeader()
+      `${this.apiV4BaseUrl}/${urls.users}/${urls.identityTypes}/${idenType}/${identityNumber}`,this.setHeader()
     )
     .pipe(catchError(this.handleError))
   }
@@ -212,45 +216,45 @@ export class DataService {
   getOpenEmisCandidateDetail(data){
     return this.httpClient
     .get(
-      `${this.baseUrl}/${urls.users}/${data}`,this.setHeader()
+      `${this.apiV4BaseUrl}/${urls.users}/${data}`,this.setHeader()
     )
     .pipe(catchError(this.handleError));
   }
 
   getAdministrativeArea(){
     return this.httpClient
-    .get(`${this.baseUrl}/${urls.institution}/${urls.area}/${urls.list}`,this.setHeader())
+    .get(`${this.apiV4BaseUrl}/${urls.institution}/${urls.area}/${urls.list}`,this.setHeader())
     .pipe(catchError(this.handleError));
   }
 
     getAddressArea(){
         return this.httpClient
-        .get(`${this.baseUrl}/area-administrative/display-address-area-level`, this.setHeader())
+        .get(`${this.apiV4BaseUrl}/area-administrative/display-address-area-level`, this.setHeader())
         .pipe(catchError(this.handleError));
       }
-     
+
       getBirthPlace(){
         return this.httpClient
-        .get(`${this.baseUrl}/area-administrative/display-birthplace-area-level`, this.setHeader())
+        .get(`${this.apiV4BaseUrl}/area-administrative/display-birthplace-area-level`, this.setHeader())
         .pipe(catchError(this.handleError));
       }
 
 
   registerStudent(institution_id,payload){
     return this.httpClient
-    .post(`${this.baseUrl}/${urls.institution}/${institution_id}/${urls.studentAdmission}`, payload,this.setHeader())
+    .post(`${this.apiV4BaseUrl}/${urls.institution}/${institution_id}/${urls.studentAdmission}`, payload,this.setHeader())
     .pipe(catchError(this.handleError));
   }
 
   getCustomField(){
     return this.httpClient
-    .get(`${this.baseUrl}/${urls.studentCustomFields}`,this.setHeader())
+    .get(`${this.apiV4BaseUrl}/${urls.studentCustomFields}`,this.setHeader())
     .pipe(catchError(this.handleError));
   }
 
   getIdentityType(){
     return this.httpClient
-    .get(`${this.baseUrl}/${urls.identityTypes}/${urls.list}`, this.setHeader())
+    .get(`${this.apiV4BaseUrl}/${urls.identityTypes}/${urls.list}`, this.setHeader())
     .pipe(catchError(this.handleError));
   }
 
@@ -264,11 +268,11 @@ export class DataService {
       (err: any) => {
         console.log(err);
       }
-    ); 
+    );
   }
 
   readMessage():Observable<any>{
-    
+
     return this.httpClient.get('assets/configuration/configuration.json', {responseType: 'json'})
     .pipe(catchError(this.handleError));
   }
@@ -276,8 +280,8 @@ export class DataService {
   getInstitution(id:any){
     return this.httpClient
     .get(
-      `${this.baseUrl}/${urls.institution}/grades/${id}/list`, this.setHeader())
-      .pipe(catchError(this.handleError)); 
+      `${this.apiV4BaseUrl}/${urls.institution}/grades/${id}/list`, this.setHeader())
+      .pipe(catchError(this.handleError));
   }
 
   loadLanguage():Observable<any>{
@@ -292,16 +296,16 @@ export class DataService {
    // call on view button api
    pluginsView(userId){
     console.log(userId,"userId");
-    
+
     // console.log(`pluginsView , ${id}`);
     let pluginsUrl = `https://dmo-tst.openemis.org/marketplace/api/v1/plugins/${userId}`
-    return this.httpClient.get<any>(pluginsUrl, {}).pipe(catchError(this.handleError));    
+    return this.httpClient.get<any>(pluginsUrl, {}).pipe(catchError(this.handleError));
   }
 
-   // add api data 
+   // add api data
    public pluginsAdd(payload){
-    let pluginsUrl = `${this.baseUrl}/plugins`
+    let pluginsUrl = `${this.apiV4BaseUrl}/plugins`
     return this.httpClient.post<any>(pluginsUrl, payload).pipe(catchError(this.handleError))
   }
-  
+
 }

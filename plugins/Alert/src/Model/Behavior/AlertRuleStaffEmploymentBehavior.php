@@ -8,14 +8,14 @@ use Alert\Model\Behavior\AlertRuleBehavior;
 use Cake\ORM\TableRegistry;
 use Cake\ORM\Entity;
 use Cake\Network\Request;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 
 class AlertRuleStaffEmploymentBehavior extends AlertRuleBehavior
 {
     protected $_defaultConfig = [
         'feature' => 'StaffEmployment',
             'name' => 'Staff Employment',
-            'method' => 'Email',
+            'method' => ['Email','SMS'], // POCOR-8286
             'threshold' => [
                 'value' => [
                     'type' => 'integer',
@@ -47,7 +47,6 @@ class AlertRuleStaffEmploymentBehavior extends AlertRuleBehavior
                 '${threshold.value}' => 'Threshold value.',
                 '${employment_type.name}' => 'Employment type.',
                 '${employment_date}' => 'Staff employment date.',
-                '${employment_period}' => 'Staff employment period.',
                 '${user.openemis_no}' => 'OpenEMIS ID.',
                 '${user.first_name}' => 'First name.',
                 '${user.middle_name}' => 'Middle name.',
@@ -64,7 +63,7 @@ class AlertRuleStaffEmploymentBehavior extends AlertRuleBehavior
                 '${institution.postal_code}' => 'Institution postal code.',
                 '${institution.contact_person}' => 'Institution contact person.',
                 '${institution.telephone}' => 'Institution telephone number.',
-                '${institution.fax}' => 'Institution fax number.',
+//                '${institution.fax}' => 'Institution fax number.',
                 '${institution.email}' => 'Institution email.',
                 '${institution.website}' => 'Institution website.',
         ]
@@ -75,7 +74,7 @@ class AlertRuleStaffEmploymentBehavior extends AlertRuleBehavior
         parent::initialize($config);
     }
 
-    public function beforeMarshal(Event $event, ArrayObject $data, ArrayObject $options)
+    public function beforeMarshal(EventInterface $event, ArrayObject $data, ArrayObject $options)
     {
         $model = $this->_table;
         if (isset($data['feature']) && !empty($data['feature']) && $data['feature'] == $this->alertRule) {
@@ -87,16 +86,18 @@ class AlertRuleStaffEmploymentBehavior extends AlertRuleBehavior
                         'message' => __('Staff employment must be between 1 to 365')
                     ]
                 ]);
+                $model->setValidator('forSave', $validator); // POCOR-8286
+
             }
         }
     }
 
-    public function onStaffEmploymentSetupFields(Event $event, Entity $entity)
+    public function onStaffEmploymentSetupFields(EventInterface $event, Entity $entity)
     {
         $this->onAlertRuleSetupFields($event, $entity);
     }
 
-    public function onGetStaffEmploymentThreshold(Event $event, Entity $entity)
+    public function onGetStaffEmploymentThreshold(EventInterface $event, Entity $entity)
     {
         $thresholdData = json_decode($entity->threshold, true);
         return $thresholdData['value'];

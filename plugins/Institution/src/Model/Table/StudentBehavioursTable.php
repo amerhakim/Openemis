@@ -5,17 +5,16 @@ use ArrayObject;
 
 use Cake\Datasource\ResultSetInterface;
 use Cake\I18n\Date;
-use Cake\Event\Event;
+use Cake\I18n\FrozenDate;
+use Cake\I18n\FrozenTime;
+use Cake\Event\EventInterface;
 use Cake\ORM\Query;
 use Cake\ORM\Entity;
 use Cake\ORM\TableRegistry;
-use Cake\Network\Request;
 use Cake\Validation\Validator;
 use Cake\Core\Configure;
-
 use App\Model\Traits\OptionsTrait;
 use App\Model\Table\ControllerActionTable;
-
 // use Page\Traits\EncodingTrait;
 use App\Model\Traits\MessagesTrait;
 use Cake\Http\ServerRequest;
@@ -63,22 +62,25 @@ class StudentBehavioursTable extends ControllerActionTable
 
         //if ($this->AccessControl->check(['Institutions', 'StudentBehaviours', 'Excel'])) { // to check execute permission
         ///}
-        $roles = [1,2,3,4,5,6,7,8,9,10,11];
-        $QueryResult = TableRegistry::getTableLocator()->get('Security.SecurityRoleFunctions')->find()
-                ->leftJoin(['SecurityFunctions' => 'security_functions'], [
-                    [
-                        'SecurityFunctions.id = SecurityRoleFunctions.security_function_id',
-                    ]
-                ])
-                ->where([
-                    'SecurityRoleFunctions.security_role_id IN'=>$roles,
-                    'SecurityFunctions._execute'=>'StaffBehaviours.excel',
-                    'SecurityRoleFunctions._execute' => 1
-                ])
-                ->toArray();
-        if(!empty($QueryResult)){
-            $this->addBehavior('Excel', ['pages' => ['index']]);
-        }
+        //POCOR-9632[START] This code need to verify again commented based on releted ticket
+        // $roles = [1,2,3,4,5,6,7,8,9,10,11];
+        // $QueryResult = TableRegistry::getTableLocator()->get('Security.SecurityRoleFunctions')->find()
+        //         ->leftJoin(['SecurityFunctions' => 'security_functions'], [
+        //             [
+        //                 'SecurityFunctions.id = SecurityRoleFunctions.security_function_id',
+        //             ]
+        //         ])
+        //         ->where([
+        //             'SecurityRoleFunctions.security_role_id IN'=>$roles,
+        //             'SecurityFunctions._execute'=>'StaffBehaviours.excel',
+        //             'SecurityRoleFunctions._execute' => 1
+        //         ])
+        //         ->toArray();
+        // if(!empty($QueryResult)){
+        //     $this->addBehavior('Excel', ['pages' => ['index']]);
+        // }
+        $this->addBehavior('Excel', ['pages' => ['index']]);
+        //POCOR-9632[END]
         $this->addBehavior('Institution.InstitutionTab', [
             'appliedAction' => ['StudentBehaviours' =>['id']
             ]
@@ -89,7 +91,7 @@ class StudentBehavioursTable extends ControllerActionTable
      * @param Query $query
      * @param array $options
      * @return Query
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public function findWorkbench(Query $query, array $options)
     {
@@ -208,7 +210,7 @@ class StudentBehavioursTable extends ControllerActionTable
         // }
     // }
 
-    public function onGetOpenemisNo(Event $event, Entity $entity)
+    public function onGetOpenemisNo(EventInterface $event, Entity $entity)
     {
         if ($this->action == 'view') {
             return $event->getSubject()->Html->link($entity->student->openemis_no, [
@@ -224,7 +226,7 @@ class StudentBehavioursTable extends ControllerActionTable
     }
 
     // START POCOR-7473
-    public function onGetStatusId(Event $event, Entity $entity)
+    public function onGetStatusId(EventInterface $event, Entity $entity)
     {
         if ($entity->status_id > 0) {
             return '<span class="status highlight">' . $entity->status->name . '</span>';
@@ -246,7 +248,7 @@ class StudentBehavioursTable extends ControllerActionTable
     } */
 
     // POCOR 6154 start set fields on index page
-    public function indexBeforeAction(Event $event, ArrayObject $extra)
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('openemis_no', ['visible' => true]);
         $this->field('student_id', ['visible' => true]);
@@ -287,7 +289,7 @@ class StudentBehavioursTable extends ControllerActionTable
         $this->fields['assignee_id']['sort'] = ['field' => 'Assignees.first_name'];//POCOR-5186
     }
     // setting up index page with required fields
-    public function indexBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function indexBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
         $queryString = $this->getQueryString();
         $encodedQueryString = $this->paramsEncode($queryString);
@@ -350,10 +352,16 @@ class StudentBehavioursTable extends ControllerActionTable
 
         $selectedCategories = $this->queryString('category_id', $categories);
         $this->advancedSelectOptions($categories, $selectedCategories);
-        // End setup class
+        $selectedCategories = $this->queryString('category_id', $categories);
+        $this->advancedSelectOptions($categories, $selectedCategories);
+        //POCOR-9652 start
+        $query->contain(['Statuses']);
+        if(!empty($this->request->getQuery('category_id')))
+        {
+            $query->where(['Statuses.category' => $this->request->getQuery('category_id') ]);
+        }//POCOR-9652 end
 
         $this->controller->set(compact('periodOptions', 'classOptions','categories'));
-
         if ($selectedClass > 0) {
             $query->innerJoin(
                 ['class_student' => 'institution_class_students'],
@@ -363,7 +371,6 @@ class StudentBehavioursTable extends ControllerActionTable
                 ]
             );
         }
-
         // will need to check for search by name: AdvancedNameSearchBehavior
 
         // POCOR-2547 Adding sortWhiteList to $options
@@ -391,7 +398,7 @@ class StudentBehavioursTable extends ControllerActionTable
     }
     // POCOR 6154 end
 
-    /* public function indexBeforePaginate(Event $event, Request $request, Query $query, ArrayObject $options)
+    /* public function indexBeforePaginate(EventInterface $event, Request $request, Query $query, ArrayObject $options)
     {
         $toolbarElements = [
             ['name' => 'Institution.Behaviours/controls', 'data' => [], 'options' => []]
@@ -468,7 +475,7 @@ class StudentBehavioursTable extends ControllerActionTable
         // end POCOR-2547
     } */
 
-    public function addAfterAction(Event $event, Entity $entity)
+    public function addAfterAction(EventInterface $event, Entity $entity)
     {
         // POCOR 6154
         $this->field('academic_period_id', ['entity' => $entity]);
@@ -482,17 +489,17 @@ class StudentBehavioursTable extends ControllerActionTable
     }
 
     // PHPOE-1916
-    // public function viewAfterAction(Event $event, Entity $entity) {
+    // public function viewAfterAction(EventInterface $event, Entity $entity) {
     //  $this->request->data[$this->alias()]['student_id'] = $entity->student_id;
     //  $this->request->data[$this->alias()]['date_of_behaviour'] = $entity->date_of_behaviour;
     // }
 
-    public function editBeforeQuery(Event $event, Query $query)
+    public function editBeforeQuery(EventInterface $event, Query $query)
     {
         $query->contain(['AcademicPeriods','Students','StudentBehaviourCategories','Assignees']);// POCOR 6154
     }
 
-    public function editAfterAction(Event $event, Entity $entity)
+    public function editAfterAction(EventInterface $event, Entity $entity)
     {
         $this->field('student_behaviour_category_id', ['entity' => $entity, 'onChangeReload' => 'changeBehaviourCategory']);  //POCOR-8665
         $this->field('student_behaviour_classification_id', ['attr' => ['entity' => $entity]]);
@@ -528,7 +535,7 @@ class StudentBehavioursTable extends ControllerActionTable
 
     // PHPOE-1916
     // Not yet implemented due to possible performance issue
-    // public function onUpdateToolbarButtons(Event $event, ArrayObject $buttons, ArrayObject $toolbarButtons, array $attr, $action, $isFromModel) {
+    // public function onUpdateToolbarButtons(EventInterface $event, ArrayObject $buttons, ArrayObject $toolbarButtons, array $attr, $action, $isFromModel) {
     //  if ($action == 'view') {
     //      $institutionId = $this->getInstitutionID();
     //      $studentId = $this->request->data[$this->alias()]['student_id'];
@@ -557,7 +564,7 @@ class StudentBehavioursTable extends ControllerActionTable
     //  }
     // }
     /* pocor-6154 start set fields order on edit page */
-    public function addEditAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function addEditAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         $this->setupFields($entity, $extra);
     }
@@ -575,7 +582,7 @@ class StudentBehavioursTable extends ControllerActionTable
     /* pocor-6154 end */
 
     /* pocor-6154 set fields on add page */
-    public function addEditBeforeAction(Event $event, ArrayObject $extra)
+    public function addEditBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->fields['student_id']['type'] = 'select';
         $this->field('student_id', ['attr' => ['label' => __('Student')]]);
@@ -589,7 +596,7 @@ class StudentBehavioursTable extends ControllerActionTable
     }
     /* pocor-6154 */
 
-    public function onUpdateFieldOpenemisNo(Event $event, array $attr, $action, $request)
+    public function onUpdateFieldOpenemisNo(EventInterface $event, array $attr, $action, $request)
     {
         if ($action == 'edit' || $action == 'add') {
             $attr['visible'] = false;
@@ -597,7 +604,7 @@ class StudentBehavioursTable extends ControllerActionTable
         return $attr;
     }
 
-    public function onUpdateFieldAcademicPeriodId(Event $event, array $attr, $action, $request)
+    public function onUpdateFieldAcademicPeriodId(EventInterface $event, array $attr, $action, $request)
     {
         $institutionId = $this->getInstitutionID();
 
@@ -644,12 +651,12 @@ class StudentBehavioursTable extends ControllerActionTable
         return $attr;
     }
 
-    public function addOnChangePeriod(Event $event, Entity $entity, ArrayObject $data, ArrayObject $options)
+    public function addOnChangePeriod(EventInterface $event, Entity $entity, ArrayObject $data, ArrayObject $options)
     {
         $data[$this->getAlias()]['class'] = 0;
     }
 
-    public function onUpdateFieldClass(Event $event, array $attr, $action, $request)
+    public function onUpdateFieldClass(EventInterface $event, array $attr, $action, $request)
     {
         if ($action == 'add') {
             $institutionId = $this->getInstitutionID();
@@ -694,7 +701,7 @@ class StudentBehavioursTable extends ControllerActionTable
         return $attr;
     }
 
-    public function onUpdateFieldDateOfBehaviour(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldDateOfBehaviour(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'add' || $action == 'edit') {
             $entity = $attr['entity'];
@@ -737,13 +744,13 @@ class StudentBehavioursTable extends ControllerActionTable
     }
 
     // Start PHPOE-1897
-    public function viewBeforeAction(Event $event)
+    public function viewBeforeAction(EventInterface $event)
     {
         $tabElements = $this->getStudentBehaviourTabElements();
         $this->controller->set('tabElements', $tabElements);
         $this->controller->set('selectedAction', $this->getAlias());
     }
-    public function viewAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function viewAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         $this->field('academic_period_id', ['visible' => false]);// POCOR 6154
         $this->request->getData($this->getAlias())['student_id'] = $entity->student_id;
@@ -752,7 +759,7 @@ class StudentBehavioursTable extends ControllerActionTable
         $this->setupFields($entity, $extra);
     }
 
-    public function onUpdateActionButtons(Event $event, Entity $entity, array $buttons)
+    public function onUpdateActionButtons(EventInterface $event, Entity $entity, array $buttons)
     {
         $buttons = parent::onUpdateActionButtons($event, $entity, $buttons);
         // $ClassStudents = TableRegistry::getTableLocator()->get('Institution.InstitutionClassStudents');
@@ -771,7 +778,7 @@ class StudentBehavioursTable extends ControllerActionTable
         return $buttons;
     }
 
-    public function onUpdateToolbarButtons(Event $event, ArrayObject $buttons, ArrayObject $toolbarButtons, array $attr, $action, $isFromModel)
+    public function onUpdateToolbarButtons(EventInterface $event, ArrayObject $buttons, ArrayObject $toolbarButtons, array $attr, $action, $isFromModel)
     {
         if ($action == 'view') {
             $institutionId = $this->getInstitutionID();
@@ -786,7 +793,7 @@ class StudentBehavioursTable extends ControllerActionTable
     }
     // End PHPOE-1897
 
-    public function onUpdateFieldStudentId(Event $event, array $attr, $action, $request)
+    public function onUpdateFieldStudentId(EventInterface $event, array $attr, $action, $request)
     {
         if ($action == 'add') {
             $studentOptions = [];
@@ -813,7 +820,7 @@ class StudentBehavioursTable extends ControllerActionTable
     }
 
 
-    public function institutionStudentRiskCalculateRiskValue(Event $event, ArrayObject $params)
+    public function institutionStudentRiskCalculateRiskValue(EventInterface $event, ArrayObject $params)
     {
         $institutionId = $params['institution_id'];
         $studentId = $params['student_id'];
@@ -907,8 +914,9 @@ class StudentBehavioursTable extends ControllerActionTable
 
     }
 
-    public function onExcelUpdateFields(Event $event, ArrayObject $settings, ArrayObject $fields)
+    public function onExcelUpdateFields(EventInterface $event, ArrayObject $settings, ArrayObject $fields)
     {
+        $extraField = [];
 
         $extraField[] = [
             'key' => 'Students.openemis_no',
@@ -925,18 +933,20 @@ class StudentBehavioursTable extends ControllerActionTable
         ];
 
         $extraField[] = [
-            'key' => 'StudentBehaviour.date_of_behaviour',
+            'key' => 'StudentBehaviours.date_of_behaviour',
             'field' => 'date_of_behaviour',
             'type' => 'date',
             'label' => __('Date Of Behaviour')
         ];
 
-        $extraField[] = [
-            'key' => 'StudentBehaviour.title',
-            'field' => 'title',
-            'type' => 'string',
-            'label' => __('Title')
-        ];
+        //POCOR-9630
+        // $extraField[] = [
+        //     'key' => 'StudentBehaviours.title',
+        //     'field' => 'title',
+        //     'type' => 'string',
+        //     'label' => __('Title')
+        // ];
+        //POCOR-9630
 
         $extraField[] = [
             'key' => 'StudentBehaviourCategories.name',
@@ -945,52 +955,77 @@ class StudentBehavioursTable extends ControllerActionTable
             'label' => __('Category')// POCOR 6154
         ];
 
-
         $fields->exchangeArray($extraField);
     }
 
-    public function onExcelBeforeQuery(Event $event, ArrayObject $settings, Query $query)
+    //POCOR-9630 ** Some changes in query
+    public function onExcelBeforeQuery(EventInterface $event, ArrayObject $settings, Query $query)
     {
         $institutionId = $this->getInstitutionID();
-        // POCOR 6154
-        $academicPeriod = ($this->request->query('academic_period_id')) ? $this->request->query('academic_period_id') : $this->AcademicPeriods->getCurrent() ;
-        // POCOR 6154
-        $User = TableRegistry::getTableLocator()->get('security_users');
+        $academicPeriodId = $this->request->getQuery('academic_period_id');
+        if ($academicPeriodId === null || $academicPeriodId === '') {
+            $academicPeriodId = $this->AcademicPeriods->getCurrent();
+        }
+        $academicPeriodId = (int)$academicPeriodId;
 
-        // POCOR 6154
+        // Match index list: filter by date_of_behaviour within the selected academic period, not only academic_period_id
+        // (records can appear on the grid while FK academic_period_id is null or stale).
         $query
-        ->select([
-            'title' => 'StudentBehaviours.title',
-            'category_name' => 'StudentBehaviourCategories.name',
-            'date_of_behaviour' => 'StudentBehaviours.date_of_behaviour',
-            'openemis_no' => 'Students.openemis_no',
-            'student_name' => $User->find()->func()->concat([
-                'first_name' => 'literal',
-                " ",
-                'last_name' => 'literal'
+            ->select([
+                'category_name' => 'StudentBehaviourCategories.name',
+                'date_of_behaviour' => 'StudentBehaviours.date_of_behaviour',
+                // 'title' => 'StudentBehaviours.title',
+                'openemis_no' => 'Students.openemis_no',
+                'student_name' => $query->func()->concat([
+                    'Students.first_name' => 'literal',
+                    ' ',
+                    'Students.last_name' => 'literal',
+                ]),
             ])
-        ])
-        ->LeftJoin([$this->AcademicPeriods->getAlias() => $this->AcademicPeriods->getTable()],[
-            $this->AcademicPeriods->aliasField('id').' = ' . 'StudentBehaviours.academic_period_id'
-        ])
-        ->LeftJoin([$this->Students->getAlias() => $this->Students->getTable()],[
-            $this->Students->aliasField('id').' = ' . 'StudentBehaviours.student_id'
-        ])
-        ->LeftJoin([$this->Institutions->getAlias() => $this->Institutions->getTable()],[
-            $this->Institutions->aliasField('id').' = ' . 'StudentBehaviours.institution_id'
-        ])
-        ->LeftJoin([$this->StudentBehaviourCategories->getAlias() => $this->StudentBehaviourCategories->getTable()],[
-            $this->StudentBehaviourCategories->aliasField('id').' = ' . 'StudentBehaviours.student_behaviour_category_id'
-        ])
-        ->where([
-            'StudentBehaviours.academic_period_id' =>  $academicPeriod,
-            'StudentBehaviours.institution_id' =>  $institutionId
-        ]);
-        // POCOR 6154
+            ->LeftJoin([$this->AcademicPeriods->getAlias() => $this->AcademicPeriods->getTable()], [
+                $this->AcademicPeriods->aliasField('id') . ' = ' . 'StudentBehaviours.academic_period_id',
+            ])
+            ->LeftJoin([$this->Students->getAlias() => $this->Students->getTable()], [
+                $this->Students->aliasField('id') . ' = ' . 'StudentBehaviours.student_id',
+            ])
+            ->LeftJoin([$this->Institutions->getAlias() => $this->Institutions->getTable()], [
+                $this->Institutions->aliasField('id') . ' = ' . 'StudentBehaviours.institution_id',
+            ])
+            ->LeftJoin([$this->StudentBehaviourCategories->getAlias() => $this->StudentBehaviourCategories->getTable()], [
+                $this->StudentBehaviourCategories->aliasField('id') . ' = ' . 'StudentBehaviours.student_behaviour_category_id',
+            ])
+            ->where([$this->aliasField('institution_id') => $institutionId]);
+
+        if ($academicPeriodId > 0) {
+            $query->find('inPeriod', [
+                'field' => 'date_of_behaviour',
+                'academic_period_id' => $academicPeriodId,
+            ]);
+        }
     }
 
+    //POCOR-9630
+    /**
+     * ExcelBehavior getValue() routes type "date" here; without this, the Date Of Behaviour column is blank.
+     */
+    public function onExcelRenderDate(EventInterface $event, Entity $entity, $attr)
+    {
+        $field = $entity->{$attr['field']} ?? null;
+
+        if ($field === null || $field === '') {
+            return '';
+        }
+        if ($field instanceof FrozenTime || $field instanceof FrozenDate) {
+            return $this->formatDate($field);
+        }
+        $date = new FrozenTime($field);
+
+        return $this->formatDate($date);
+    }
+    //POCOR-9630
+
     /*POCOR-5177 starts*/
-    public function deleteBeforeAction(Event $event, ArrayObject $extra)
+    public function deleteBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $id = $this->request->getData('primaryKey');
         $jsonData = base64_decode($id);
@@ -1027,7 +1062,7 @@ class StudentBehavioursTable extends ControllerActionTable
     /**
      * POCOR-5186 Assignee id
     */
-    public function onGetAssigneeId(Event $event, Entity $entity)
+    public function onGetAssigneeId(EventInterface $event, Entity $entity)
     {
         if ($this->action == 'view') {
             return $entity->assignee->name;
@@ -1038,7 +1073,7 @@ class StudentBehavioursTable extends ControllerActionTable
      * POCOR-5186 Assignee id
      *add assignee dropdown in edit and view page
     */
-    public function onUpdateFieldAssigneeId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldAssigneeId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'add' || $action == 'edit') {
             $workflowModel = 'Institutions > Behaviour > Students';
@@ -1172,7 +1207,7 @@ class StudentBehavioursTable extends ControllerActionTable
     }
 
     //POCOR-7223 start
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize = true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize = true)
     {
         switch ($field) {
             case 'academic_period_id':
@@ -1218,18 +1253,18 @@ class StudentBehavioursTable extends ControllerActionTable
     }
 
     //POCOR-8665 Start
-    public function onUpdateFieldStudentBehaviourClassificationId(Event $event, array $attr, $action, $request)
+    public function onUpdateFieldStudentBehaviourClassificationId(EventInterface $event, array $attr, $action, $request)
     {
         if ($action == 'add' || $action == 'edit') {
             $behaviourClassificationOptions = [];
             //POCOR-8866 start
             $behaviourClassificationOptions = $this->StudentBehaviourClassifications
             ->find('list', [
-                'keyField' => 'id', 
-                'valueField' => 'name' 
+                'keyField' => 'id',
+                'valueField' => 'name'
             ])
             ->toArray();
-           
+
             // $behaviourCategoryId = 0;
             // if ($request->is(['post', 'put'])) {
             //     $behaviourCategoryId = $request->getData($this->aliasField('student_behaviour_category_id'));
@@ -1250,7 +1285,7 @@ class StudentBehavioursTable extends ControllerActionTable
                 //     ->find('list', ['keyField' => 'id', 'valueField' => 'name'])
                 //     ->where([$this->StudentBehaviourClassifications->aliasField('id') => $behaviourCategories])
                 //     ->toArray();
-                // } 
+                // }
             // }
             $attr['options'] = $behaviourClassificationOptions;
             //POCOR-8866 end
@@ -1258,6 +1293,35 @@ class StudentBehavioursTable extends ControllerActionTable
         return $attr;
     }
     //POCOR-8665 End
+
+    public function deleteOnInitialize(EventInterface $event, Entity $entity, Query $query, ArrayObject $extra)
+    {
+        // populate 'to be deleted' field
+        $student = TableRegistry::getTableLocator()->get('Security.Users')->get($entity->student_id);
+        $entity->showDeletedValueAs = $student['first_name'] . ' ' . $student['last_name'];
+    }
+
+    public function onBeforeDelete(EventInterface $event, Entity $entity, ArrayObject $extra)
+    {
+        
+        $this->StudentBehaviourAttachments = TableRegistry::getTableLocator()->get('Institution.StudentBehaviourAttachments');
+        // Check if any associated records exist in any related tables.
+        $associatedRecordsExist = 
+            $this->StudentBehaviourAttachments->exists([
+                'student_behaviour_id' => $entity->id
+            ]);
+
+            
+        // If associated records exist, show alert message and abort deletion
+        if ($associatedRecordsExist) {
+            $message = __('Delete operation is not allowed as there are other information linked to this record.');
+            $this->Alert->error($message, ['type' => 'string', 'reset' => true]);
+            
+            $url = $this->request->referer();
+            $event->stopPropagation();
+            return $this->controller->redirect($this->url('remove'));
+        }
+    }
 }
 
 

@@ -4,7 +4,7 @@ namespace Report\Model\Table;
 use ArrayObject;
 use Cake\ORM\Entity;
 use Cake\ORM\Query;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use App\Model\Table\AppTable;
 
 class WorkflowStudentTransferOutTable extends AppTable  
@@ -38,23 +38,45 @@ class WorkflowStudentTransferOutTable extends AppTable
         ]);
     }
 
-    public function onExcelBeforeQuery(Event $event, ArrayObject $settings, $query) {
+    // public function onExcelBeforeQuery(EventInterface $event, ArrayObject $settings, $query) {
+    //     $requestData = json_decode($settings['process']['params']);
+    //     $institutionId = $requestData->institution_id;
+    //     $reportStartDate = $requestData->report_start_date;
+    //     $reportEndDate = $requestData->report_end_date;
+    //     if ($institutionId == 0) {
+    //         $query
+    //         ->orWhere([
+    //             $this->aliasField('institution_id !=') => $institutionId,
+    //                 $this->aliasField('start_date >= "') . $reportStartDate . '"',
+    //                 $this->aliasField('end_date <= "') . $reportEndDate . '"'
+    //         ]);
+    //     }
+    // }
+
+    public function onExcelBeforeQuery(EventInterface $event, ArrayObject $settings, $query)
+    {
         $requestData = json_decode($settings['process']['params']);
-        $institutionId = $requestData->institution_id;
+
+        $institutionId   = (int)$requestData->institution_id;
         $reportStartDate = $requestData->report_start_date;
-        $reportEndDate = $requestData->report_end_date;
-        if ($institutionId == 0) {
-            $query
-            ->orWhere([
-                $this->aliasField('institution_id !=') => $institutionId,
-                    $this->aliasField('start_date >= "') . $reportStartDate . '"',
-                    $this->aliasField('end_date <= "') . $reportEndDate . '"'
-            ]);
+        $reportEndDate   = $requestData->report_end_date;
+
+        if ($institutionId === 0) {
+
+            $query->where(function ($exp) use ($institutionId, $reportStartDate, $reportEndDate) {
+                return $exp->or_([
+                    $this->aliasField('institution_id !=') => $institutionId,
+                    $this->aliasField('start_date >=')     => $reportStartDate,
+                    $this->aliasField('end_date <=')       => $reportEndDate,
+                ]);
+            });
+
         }
     }
 
+
     //POCOR-7619
-    public function onExcelGetOpenemisNo(Event $event, Entity $entity)
+    public function onExcelGetOpenemisNo(EventInterface $event, Entity $entity)
     {
         $openemisNo = '';
         if(!empty($entity['user'])){

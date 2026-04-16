@@ -2,7 +2,7 @@
 namespace App\Model\Behavior;
 
 use App\Model\Traits\MessagesTrait;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\I18n\Date;
 use Cake\I18n\Time;
 use Cake\Network\Session;
@@ -13,6 +13,7 @@ use Cake\Validation\Validation;
 use Cake\Validation\Validator;
 use DateTime;
 use Cake\Routing\Router;
+use Cake\Log\Log;
 
 class ValidationBehavior extends Behavior
 {
@@ -20,7 +21,7 @@ class ValidationBehavior extends Behavior
 
     private $validationCode = [];
 
-    public function buildValidator(Event $event, Validator $validator, $name)
+    public function buildValidator(EventInterface $event, Validator $validator, $name)
     {
         $properties = ['rule', 'on', 'last', 'message', 'provider', 'pass'];
         $validator->getProvider('custom', get_class($this));
@@ -64,13 +65,13 @@ class ValidationBehavior extends Behavior
                 }
 
                 // inserting these rules first
-                $validator->add($column, [
-                    'ruleValidDate' => [
-                        'rule' => ['date', 'ymd'],
-                        'last' => true,
-                        'message' => $this->getMessage('general.invalidDate')
-                    ]
-                ]);
+//                $validator->add($column, [
+//                    'ruleValidDate' => [
+//                        'rule' => ['date', 'ymd'],
+//                        'last' => true,
+//                        'message' => $this->getMessage('general.invalidDate')
+//                    ]
+//                ]);
 
                 // then inserting the rules from behavior's parent back
                 foreach ($rulesStore as $rkey => $rvalue) {
@@ -279,6 +280,27 @@ class ValidationBehavior extends Behavior
     }
 
     /**
+     * Returns true if the value is empty or not a valid date string (e.g. "0", empty string).
+     * Used to skip date comparison validation when the field is not yet filled.
+     *
+     * @param mixed $value
+     * @return bool
+     */
+    protected static function _isEmptyOrInvalidDate($value): bool
+    {
+        if ($value === null || $value === '') {
+            return true;
+        }
+        if (is_scalar($value) && (string)$value === '0') {
+            return true;
+        }
+        if (is_string($value) && trim($value) === '') {
+            return true;
+        }
+        return false;
+    }
+
+    /**
      * To check end date is later than start date from end date field
      * @param  mixed   $field        current field value
      * @param  string  $compareField name of the field to compare
@@ -293,8 +315,15 @@ class ValidationBehavior extends Behavior
      */
     public static function compareDateReverse($field, $compareField, $equals, array $globalData)
     {
+        if (self::_isEmptyOrInvalidDate($field)) {
+            return true;
+        }
         $type = self::_getFieldType($compareField);
-        $endDate = new DateTime($field);
+        try {
+            $endDate = new DateTime($field);
+        } catch (\Exception $e) {
+            return true;
+        }
         if ($compareField) {
             $options = ['equals' => $equals, 'reverse' => true, 'type' => $type];
             $result = self::doCompareDates($endDate, $compareField, $options, $globalData);
@@ -319,9 +348,15 @@ class ValidationBehavior extends Behavior
      */
     public static function compareAbsenceTimeReverse($field, $compareField, $absenceTypeId, array $globalData)
     {
+        if (self::_isEmptyOrInvalidDate($field)) {
+            return true;
+        }
         $type = self::_getFieldType($compareField);
-
-        $endTime = new DateTime($field);
+        try {
+            $endTime = new DateTime($field);
+        } catch (\Exception $e) {
+            return true;
+        }
         if ($compareField && $globalData['data']['absence_type_id'] == $absenceTypeId) {
             $options = ['equals' => true, 'reverse' => true, 'type' => $type];
             $result = self::doCompareDates($endTime, $compareField, $options, $globalData);
@@ -346,9 +381,15 @@ class ValidationBehavior extends Behavior
      */
     public static function compareDate($field, $compareField, $equals, array $globalData)
     {
-
+        if (self::_isEmptyOrInvalidDate($field)) {
+            return true;
+        }
         $type = self::_getFieldType($compareField);
-        $startDate = new DateTime($field);
+        try {
+            $startDate = new DateTime($field);
+        } catch (\Exception $e) {
+            return true;
+        }
         if ($compareField) {
             $options = ['equals' => $equals, 'reverse' => false, 'type' => $type];
             $result = self::doCompareDates($startDate, $compareField, $options, $globalData);
@@ -365,7 +406,11 @@ class ValidationBehavior extends Behavior
                 $fieldName = !empty($fieldLabel) ? $fieldLabel : __(Inflector::humanize($globalData['field']));
                 $compareFieldName = !empty($compareFieldLabel) ? $compareFieldLabel : __(Inflector::humanize($compareField));
 
-                return (!$result) ? $fieldName . ' should be earlier than ' . $compareFieldName : true;
+                //POCOR-9635: include actual date values in message so user and logs can diagnose the failure
+                $fieldValue = $field instanceof \DateTime ? $field->format('Y-m-d') : (string)$field;
+                $compareValue = isset($globalData['data'][$compareField]) ? (string)$globalData['data'][$compareField] : '?';
+                if ($compareValue instanceof \DateTime) { $compareValue = $compareValue->format('Y-m-d'); }
+                return (!$result) ? $fieldName . ' (' . $fieldValue . ') should be earlier than ' . $compareFieldName . ' (' . $compareValue . ')' : true;
             }
         } else {
             return true;
@@ -384,8 +429,15 @@ class ValidationBehavior extends Behavior
         $type = $options['type'];
         $equals = $options['equals'];
         $reverse = $options['reverse'];
-        $dateTwo = $globalData['data'][$compareField];
-        $dateTwo = new DateTime($dateTwo);
+        $dateTwoRaw = $globalData['data'][$compareField] ?? null;
+        if (self::_isEmptyOrInvalidDate($dateTwoRaw)) {
+            return true;
+        }
+        try {
+            $dateTwo = new DateTime($dateTwoRaw);
+        } catch (\Exception $e) {
+            return true;
+        }
 
         if ($equals) {
             if ($reverse) {
@@ -559,7 +611,7 @@ class ValidationBehavior extends Behavior
     public function checkIfStringGotNoSpecialChar($check, array $globalData)
     {
         //POCOR-8597 start
-        $ConfigItems = TableRegistry::get('Configuration.ConfigItems');
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $checkRecord  = $ConfigItems->find()
             ->where(['code' => 'institution_validate_address'])
             ->first();
@@ -719,7 +771,7 @@ class ValidationBehavior extends Behavior
 
     public static function checkInputWithinCurrentAcademicRange($field, $field_name)
     {
-        $AcademicPeriods = TableRegistry::get('AcademicPeriod.AcademicPeriods');
+        $AcademicPeriods = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
         $academicPeriodID = $AcademicPeriods->getCurrent();
         $academicPeriodData = $AcademicPeriods->get($academicPeriodID);
         $start_date = date('d-m-Y', strtotime($academicPeriodData->start_date));
@@ -1105,6 +1157,79 @@ class ValidationBehavior extends Behavior
 
         return ($ageOfStudent<=$enrolmentMaximumAge) && ($ageOfStudent>=$enrolmentMinimumAge)? true: $validationErrorMsg;
     }
+
+    //POCOR-9607
+    public static function checkAdmissionAge($field, array $globalData)
+    {
+        // this function is ONLY catered for 'on' => 'create'
+        $model = $globalData['providers']['table'];
+        $data = $globalData['data'];
+        $validationErrorMsg = $model->getMessage('Institution.Students.student_name.ruleCheckAdmissionAgeWithEducationCycleGrade');
+
+        if (isset($data['openemis_no'])) {
+            // saving for existing students
+            $Students = TableRegistry::getTableLocator()->get('Institution.StudentUser');
+            $studentQuery = $Students->find()
+                ->select([$Students->aliasField('date_of_birth')])
+                ->where([$Students->aliasField('openemis_no') => $data['openemis_no']])
+                ->first();
+            ;
+            if ($studentQuery) {
+                $dateOfBirth = ($studentQuery->has('date_of_birth'))? $studentQuery->date_of_birth: null;
+            } else {
+                return $model->getMessage('Institution.Students.student_name.studentNotExists');
+            }
+        } else {
+            $dateOfBirth = new DateTime($field);
+        }
+
+        // for cases where date of birth is null, probably only in cases of data error
+        if (is_null($dateOfBirth)) {
+            return $validationErrorMsg;
+        }
+
+        // if (isset($_REQUEST['academic_period_id']) && !empty($_REQUEST['academic_period_id'])) {
+        //     $AcademicPeriods = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
+        //     $academicPeriodData = $AcademicPeriods->get($_REQUEST['academic_period_id']);
+        //     if (!empty($academicPeriodData)) {
+        //         $academicStartDate = $academicPeriodData->start_date;
+        //         $academicStartYear = $academicStartDate->format('Y');
+        //     }
+        // }
+        // // academic period not set in form, return false because there is no way to validate
+        // if (!isset($academicStartYear)) {
+        //     return $validationErrorMsg;
+        // }
+        $data_date_of_birth = $data['date_of_birth'];
+        $data_date_of_birth = DateTime::createFromFormat('Y-m-d', $data_date_of_birth);
+        $data_date_of_birth = $data_date_of_birth->format('Y');
+        $current_year =  date("Y");
+        $birthYear = $dateOfBirth->format('Y');
+        // $ageOfStudent = $data_date_of_birth - $birthYear;
+        $ageOfStudent = $current_year - $data_date_of_birth;
+
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
+        $enrolmentMinimumAge = $ConfigItems->value('report_outlier_min_age');
+        $enrolmentMaximumAge = $ConfigItems->value('report_outlier_max_age');
+
+        // if ($enrolmentMinimumAge == $enrolmentMaximumAge) {
+        //     $validationErrorMsg = $model->getMessage('Institution.Students.student_name.ageHint', ['sprintf' => [$enrolmentMinimumAge]]);
+        // } else {
+        //     $validationErrorMsg = $model->getMessage('Institution.Students.student_name.ageRangeHint', ['sprintf' => [$enrolmentMinimumAge, $enrolmentMaximumAge]]);
+        // }
+        $flag = 1;
+        if($ageOfStudent <= $enrolmentMinimumAge){
+             $flag = 0;
+             $validationErrorMsg = $model->getMessage('Institution.Students.student_name.ageHint', ['sprintf' => [$enrolmentMinimumAge]]);
+        }
+        if($ageOfStudent >= $enrolmentMaximumAge){
+             $flag = 0;
+             $validationErrorMsg = $model->getMessage('Institution.Students.student_name.ageRangeHint', ['sprintf' => [$enrolmentMinimumAge, $enrolmentMaximumAge]]);
+        }
+        return $flag == 1 ? true: $validationErrorMsg;
+
+    }
+    //POCOR-9607
 
     public static function inAcademicPeriod($field, $academicFieldName, $options = [], $globalData)
     {
@@ -1538,7 +1663,7 @@ class ValidationBehavior extends Behavior
         $todayDate = new Date();
         $todayDate = $todayDate->format('Y-m-d');
 
-        if (empty($endDate)) {
+        /*if (empty($endDate)) {
             // current position has no end date
             $dateCondition['OR'][] = 'end_date IS NULL';
             $dateCondition['OR'][] = [
@@ -1546,7 +1671,7 @@ class ValidationBehavior extends Behavior
                 "end_date >= '" . $startDate . "'",
                 "end_date >= '" . $todayDate . "'" //to exclude staff which assignment has been ended.
             ];
-        } else {
+        }else {
             // current position HAS end date
             $dateCondition['OR'][] = [
                 'end_date IS NULL',
@@ -1558,8 +1683,52 @@ class ValidationBehavior extends Behavior
             $dateCondition['OR']['OR'][] = ['start_date' . ' <= ' => $startDate, 'end_date' . ' >= ' => $endDate];
 
             $dateCondition['AND'] = ['end_date >= ' => $todayDate]; //to exclude staff which assignment has been ended.
-        }
+        }*/
 
+        //POCOR-9421 start
+        if (empty($endDate)) {
+            $dateCondition['OR'][] = ['end_date IS' => null];
+
+            $dateSubCondition = [['end_date IS NOT' => null]];
+
+            if (!empty($startDate)) {
+                $dateSubCondition[] = ['end_date >=' => $startDate];
+            } else {
+                // If startDate is null, use IS NOT NULL instead of invalid comparison
+                $dateSubCondition[] = ['end_date IS NOT' => null];
+            }
+
+            $dateSubCondition[] = ['end_date >=' => $todayDate];
+            $dateCondition['OR'][] = $dateSubCondition;
+        } else {
+            $dateCondition['OR'][] = [
+                ['end_date IS' => null],
+                ['start_date <=' => $endDate]
+            ];
+            $dateCondition['OR']['OR'] = [];
+
+            // Add comparisons only if date exist
+            if (!empty($startDate) && !empty($endDate)) {
+                $dateCondition['OR']['OR'][] = [
+                    'start_date >=' => $startDate,
+                    'start_date <=' => $endDate
+                ];
+                $dateCondition['OR']['OR'][] = [
+                    'end_date >=' => $startDate,
+                    'end_date <=' => $endDate
+                ];
+                $dateCondition['OR']['OR'][] = [
+                    'start_date <=' => $startDate,
+                    'end_date >=' => $endDate
+                ];
+            } elseif (empty($startDate) && !empty($endDate)) {
+                $dateCondition['OR']['OR'][] = ['end_date <=' => $endDate];
+            } elseif (!empty($startDate) && empty($endDate)) {
+                $dateCondition['OR']['OR'][] = ['start_date >=' => $startDate];
+            }
+
+            $dateCondition['AND'] = ['end_date >=' => $todayDate]; // exclude finished staff
+        } //POCOR-9421 end
         $identicalPositionHolders->where($dateCondition);
 
         $FTEused = 0;
@@ -1569,9 +1738,10 @@ class ValidationBehavior extends Behavior
                 $FTEused += $value->FTE;
             }
         }
-
-        $validationResult = (($FTEused+$globalData['data']['FTE']) <= 1);
-
+        //POCOR-9421 start
+        $FTEused = (float)$FTEused;
+        $globalFTE = (float)$globalData['data']['FTE'];
+        $validationResult = (($FTEused + $globalFTE) <= 1); //POCOR-9421 end
         return $validationResult;
     }
 
@@ -2069,27 +2239,92 @@ class ValidationBehavior extends Behavior
         return true;
     }
     //POCOR-8487[START]
-    public static function validateContactNumberPattern($field, $code, array $globalData)
+    /*public static function validateContactNumberPattern($field, $code, array $globalData)
     {
         $pattern = '';
         $model = $globalData['providers']['table'];
-        $ConfigItems = TableRegistry::get('Configuration.ConfigItems');
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $valuePattern = $ConfigItems->value($code);
         if (!empty($valuePattern) && !preg_match($valuePattern, $field)) {
             return $model->getMessage('general.custom_validation_pattern');
         }
         return true;
+    }*/
+
+    //POCOR-9460
+    public static function validateContactNumberPattern($field, $code, array $globalData)
+    {
+        $model = $globalData['providers']['table'];
+        $ConfigItems = TableRegistry::get('Configuration.ConfigItems');
+        // Load regex from DB
+        $valuePattern = $ConfigItems->value($code);
+        $fallbackRegex = '/^[0-9+\-\s]{7,20}$/';
+        if (empty($valuePattern)) {
+            return preg_match($fallbackRegex, $field)
+                ? true
+                : $model->getMessage('general.custom_validation_pattern');
+        }
+        $cleanPattern = preg_replace('/^\/|\/[a-z]*$/i', '', $valuePattern);
+
+        // Re-wrap pattern into clean PHP regex
+        $finalRegex = '/' . $cleanPattern . '/';
+
+        if (@preg_match($finalRegex, null) === false) {
+            return preg_match($fallbackRegex, $field)
+                ? true
+                : $model->getMessage('general.custom_validation_pattern');
+        }
+        if (!preg_match($finalRegex, $field)) {
+            // Try fallback before showing error
+            return preg_match($fallbackRegex, $field)
+                ? true
+                : $model->getMessage('general.custom_validation_pattern');
+        }
+
+        return true;
     }
 
-    public static function validateMobileNumberPattern($field, $code, array $globalData)
+    /*public static function validateMobileNumberPattern($field, $code, array $globalData)
     {
         $pattern = '';
         $model = $globalData['providers']['table'];
-        $ConfigItems = TableRegistry::get('Configuration.ConfigItems');
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $valuePattern = $ConfigItems->value($code);
         if (!empty($valuePattern) && !preg_match($valuePattern, $field)) {
             return $model->getMessage('general.custom_validation_pattern');
         }
+        return true;
+    }*/
+
+    //POCOR-9460
+    public static function validateMobileNumberPattern($field, $code, array $globalData)
+    {
+        $model = $globalData['providers']['table'];
+        $ConfigItems = TableRegistry::get('Configuration.ConfigItems');
+        $valuePattern = $ConfigItems->value($code);
+
+        $fallbackRegex = '/^[0-9]{8,15}$/';
+
+        if (empty($valuePattern)) {
+            return preg_match($fallbackRegex, $field) ? true : $model->getMessage('general.custom_validation_pattern');
+        }
+        $cleanPattern = preg_replace('/^\/|\/[a-z]*$/i', '', $valuePattern);
+
+        // Wrap cleaned pattern into PHP-valid delimiters
+        $finalRegex = '/' . $cleanPattern . '/';
+
+        // Validate if regex is valid
+        if (@preg_match($finalRegex, null) === false) {
+            //invalid regex → fallback
+            return preg_match($fallbackRegex, $field) ? true : $model->getMessage('general.custom_validation_pattern');
+        }
+
+        // Apply config_item table validation
+        if (!preg_match($finalRegex, $field)) {
+            // custom validation regex failed, try fallback
+            return preg_match($fallbackRegex, $field) ? true : $model->getMessage('general.custom_validation_pattern');
+        }
+
         return true;
     }
 
@@ -2097,7 +2332,7 @@ class ValidationBehavior extends Behavior
     {
         $pattern = '';
         $model = $globalData['providers']['table'];
-        $ConfigItems = TableRegistry::get('Configuration.ConfigItems');
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $StudentMinimumHeight = $ConfigItems->value($code);
         if (!empty($StudentMinimumHeight) && $field < $StudentMinimumHeight) {
             return $model->getMessage('general.validation_minimum_height');
@@ -2109,7 +2344,7 @@ class ValidationBehavior extends Behavior
     {
         $pattern = '';
         $model = $globalData['providers']['table'];
-        $ConfigItems = TableRegistry::get('Configuration.ConfigItems');
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $StudentMaximumHeight = $ConfigItems->value($code);
         if(!empty($StudentMaximumHeight) && $field > $StudentMaximumHeight){
             return $model->getMessage('general.validation_maximum_height');
@@ -2121,7 +2356,7 @@ class ValidationBehavior extends Behavior
     {
         $pattern = '';
         $model = $globalData['providers']['table'];
-        $ConfigItems = TableRegistry::get('Configuration.ConfigItems');
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $StudentMinimumWeight = $ConfigItems->value($code);
         if (!empty($StudentMinimumWeight) && $field < $StudentMinimumWeight) {
             return $model->getMessage('general.validation_minimum_weight');
@@ -2133,7 +2368,7 @@ class ValidationBehavior extends Behavior
     {
         $pattern = '';
         $model = $globalData['providers']['table'];
-        $ConfigItems = TableRegistry::get('Configuration.ConfigItems');
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $StudentMinimumWeight = $ConfigItems->value($code);
         if (!empty($StudentMinimumWeight) && $field > $StudentMinimumWeight) {
             return $model->getMessage('general.validation_maximum_weight');
@@ -2172,7 +2407,7 @@ class ValidationBehavior extends Behavior
     {
         $pattern = '';
         $model = $globalData['providers']['table'];
-        $ConfigItems = TableRegistry::get('Configuration.ConfigItems');
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $valuePattern =  $ConfigItems->value($code);
         if($field < $valuePattern){
             return $model->getMessage('general.custom_validation_minimum_height');
@@ -2184,7 +2419,7 @@ class ValidationBehavior extends Behavior
     {
         $pattern = '';
         $model = $globalData['providers']['table'];
-        $ConfigItems = TableRegistry::get('Configuration.ConfigItems');
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $valuePattern =  $ConfigItems->value($code);
         if($field > $valuePattern){
             return $model->getMessage('general.custom_validation_maximum_height');
@@ -2197,7 +2432,7 @@ class ValidationBehavior extends Behavior
     {
         $pattern = '';
         $model = $globalData['providers']['table'];
-        $ConfigItems = TableRegistry::get('Configuration.ConfigItems');
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $valuePattern =  $ConfigItems->value($code);
         if($field < $valuePattern){
             return $model->getMessage('general.custom_validation_minimum_weight');
@@ -2210,7 +2445,7 @@ class ValidationBehavior extends Behavior
     {
         $pattern = '';
         $model = $globalData['providers']['table'];
-        $ConfigItems = TableRegistry::get('Configuration.ConfigItems');
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $valuePattern =  $ConfigItems->value($code);
         if($field > $valuePattern){
             return $model->getMessage('general.custom_validation_maximum_weight');
@@ -2223,7 +2458,7 @@ class ValidationBehavior extends Behavior
     {
         $pattern = '';
         $model = $globalData['providers']['table'];
-        $ConfigItems = TableRegistry::get('Configuration.ConfigItems');
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $valuePattern =  $ConfigItems->value($code);
         if(!empty($valuePattern) && $field > $valuePattern){ //POCOR-8523
             return $model->getMessage('general.custom_validation_land_size');
@@ -2960,31 +3195,58 @@ class ValidationBehavior extends Behavior
         $InstitutionPositions = TableRegistry::getTableLocator()->get('Institution.InstitutionPositions');
         $StaffPositionGrades = TableRegistry::getTableLocator()->get('Institution.StaffPositionGrades');
 
-        $institutionPositionGrades = $InstitutionPositions->find()
-            //->distinct('staff_position_grade_id') //POCOR-7839
-            ->where([
-                $InstitutionPositions->aliasField('staff_position_title_id') => $globalData['data']['id']
-            ])
+        $positionTitleId = $globalData['data']['id'];
+        $InstitutionStaff = TableRegistry::getTableLocator()->get('Institution.InstitutionStaff');
+
+        $institutionPositionGrades = $InstitutionStaff->find()
+            ->distinct(['InstitutionStaff.staff_position_grade_id'])
+            ->select(['InstitutionStaff.staff_position_grade_id'])
+            ->innerJoinWith('Positions', function ($q) use ($positionTitleId) {
+                return $q->where(['Positions.staff_position_title_id' => $positionTitleId]);
+            })
+            ->where(['InstitutionStaff.staff_position_grade_id IS NOT' => null])
             ->extract('staff_position_grade_id')
             ->toArray();
 
-        if(!empty($institutionPositionGrades)) {  // not empty means position title in use & there's associated grade
-            $postPositionGrades = $globalData['data']['position_grades']['_ids'];
-            if (array_intersect($institutionPositionGrades, $postPositionGrades) == $institutionPositionGrades) {
-                return true;
-            } else {
-                $arr = array_diff($institutionPositionGrades, $postPositionGrades);
-                $results = $StaffPositionGrades->find()
-                    ->where([$StaffPositionGrades->aliasField('id IN ') => $arr])
-                    ->extract('name')
-                    ->toArray();
+//        Log::debug('[checkPositionGrades] Title ID: ' . $positionTitleId);
+//        Log::debug('[checkPositionGrades] Grades currently in use: ' . json_encode($institutionPositionGrades));
 
-                $errorMsg = $model->getMessage('FieldOption.StaffPositionTitles.position_grades.ruleCheckPositionGrades', ['sprintf' => [implode(", ", $results)]]);
+        if (!empty($institutionPositionGrades)) {
+            $postPositionGrades = $globalData['data']['position_grades']['_ids'] ?? [];
 
-                return $errorMsg;
+//            Log::debug('[checkPositionGrades] Grades submitted from form: ' . json_encode($postPositionGrades));
+
+            // If no grades were submitted at all, and some are in use — prevent save
+            if (empty($postPositionGrades)) {
+//                Log::debug('[checkPositionGrades] No grades submitted, but grades are in use — blocking.');
+                return __('Please Select At Least One Position Grade Or All Position Grades');
             }
+
+            $removedGrades = array_diff($institutionPositionGrades, $postPositionGrades);
+
+//            Log::debug('[checkPositionGrades] Removed grades: ' . json_encode($removedGrades));
+
+            if (empty($removedGrades)) {
+//                Log::debug('[checkPositionGrades] All grades in use are still selected — OK.');
+                return true;
+            }
+
+            $results = $StaffPositionGrades->find()
+                ->where([$StaffPositionGrades->aliasField('id IN') => $removedGrades])
+                ->extract('name')
+                ->toArray();
+
+//            Log::debug('[checkPositionGrades] Blocking removal of grades: ' . json_encode($results));
+
+            $errorMsg = $model->getMessage(
+                'FieldOption.StaffPositionTitles.position_grades.ruleCheckPositionGrades',
+                ['sprintf' => [implode(", ", $results)]]
+            );
+
+            return $errorMsg;
         }
 
+//        Log::debug('[checkPositionGrades] No grades currently in use — allowing update.');
         return true;
     }
 
@@ -3321,72 +3583,143 @@ class ValidationBehavior extends Behavior
         }
     }
 
+    //POCOR-9707
+    // public static function forLatitudeLength($field, array $globalData)
+    // {
+    //     if(!empty($field)){
+    //         $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
+
+    //         $latitudeData = $ConfigItems->find()
+    //             ->select([
+    //                 $ConfigItems->aliasField('value'),
+    //                 $ConfigItems->aliasField('default_value'),
+    //             ])
+    //             ->where([
+    //                 $ConfigItems->aliasField('code') => 'latitude_length',
+    //             ])
+    //             ->first();
+
+    //         $default_length = 0;
+    //         if (!empty($latitudeData->value)) {
+    //             $default_length = $latitudeData->value;
+    //         } else {
+    //             $default_length = $latitudeData->default_value;
+    //         }
+
+    //         $latitude = explode(".",$globalData['data']['latitude']);
+    //         $latitude_length = strlen($latitude[1]);
+
+    //         if($latitude_length < $default_length) {
+    //             return false;
+    //         } else {
+    //             return true;
+    //         }
+    //     }
+
+    // }
+
+    ////POCOR-9707
     public static function forLatitudeLength($field, array $globalData)
     {
-        if(!empty($field)){
-            $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
-
-            $latitudeData = $ConfigItems->find()
-                ->select([
-                    $ConfigItems->aliasField('value'),
-                    $ConfigItems->aliasField('default_value'),
-                ])
-                ->where([
-                    $ConfigItems->aliasField('code') => 'latitude_length',
-                ])
-                ->first();
-
-            $default_length = 0;
-            if (!empty($latitudeData->value)) {
-                $default_length = $latitudeData->value;
-            } else {
-                $default_length = $latitudeData->default_value;
-            }
-
-            $latitude = explode(".",$globalData['data']['latitude']);
-            $latitude_length = strlen($latitude[1]);
-
-            if($latitude_length < $default_length) {
-                return false;
-            } else {
-                return true;
-            }
+        if (empty($field)) {
+            return true; // skip validation if empty
         }
 
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
+
+        $latitudeData = $ConfigItems->find()
+            ->select([
+                'value',
+                'default_value'
+            ])
+            ->where([
+                'code' => 'latitude_length',
+            ])
+            ->first();
+
+        $default_length = !empty($latitudeData->value)
+            ? (int)$latitudeData->value
+            : (int)$latitudeData->default_value;
+
+        $latitudeValue = $globalData['data']['latitude'];
+
+        // Split decimal safely
+        $parts = explode('.', $latitudeValue);
+
+        // If no decimal part
+        if (count($parts) < 2) {
+            return false; // or true depending on requirement
+        }
+
+        $decimalLength = strlen($parts[1]);
+
+        // Enforce MAX decimal length (e.g., 2 digits only)
+        if ($decimalLength > $default_length) {
+            return false;
+        }
+
+        return true;
     }
 
+    //POCOR-9607
+    // public static function forLongitudeLength($field, array $globalData)
+    // {
+    //     if(!empty($field)){
+    //         $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
+
+    //         $longitudeData = $ConfigItems->find()
+    //             ->select([
+    //                 $ConfigItems->aliasField('value'),
+    //                 $ConfigItems->aliasField('default_value'),
+    //             ])
+    //             ->where([
+    //                 $ConfigItems->aliasField('code') => 'longitude_length',
+    //             ])
+    //             ->first();
+
+    //         $longitude = explode(".",$globalData['data']['longitude']);
+    //         $longitude_length = strlen($longitude[1]);
+
+    //         $default_length = 0;
+    //         if (!empty($longitudeData->value)) {
+    //             $default_length = $longitudeData->value;
+    //         } else {
+    //             $default_length = $longitudeData->default_value;
+    //         }
+
+    //         if($longitude_length < $default_length) {
+    //             return false;
+    //         } else {
+    //             return true;
+    //         }
+    //     }
+
+    // }
+
+    //POCOR-9607
     public static function forLongitudeLength($field, array $globalData)
     {
-        if(!empty($field)){
-            $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
-
-            $longitudeData = $ConfigItems->find()
-                ->select([
-                    $ConfigItems->aliasField('value'),
-                    $ConfigItems->aliasField('default_value'),
-                ])
-                ->where([
-                    $ConfigItems->aliasField('code') => 'longitude_length',
-                ])
-                ->first();
-
-            $longitude = explode(".",$globalData['data']['longitude']);
-            $longitude_length = strlen($longitude[1]);
-
-            $default_length = 0;
-            if (!empty($longitudeData->value)) {
-                $default_length = $longitudeData->value;
-            } else {
-                $default_length = $longitudeData->default_value;
-            }
-
-            if($longitude_length < $default_length) {
-                return false;
-            } else {
-                return true;
-            }
+        if (empty($field)) {
+            return true;
         }
 
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
+
+        $longitudeData = $ConfigItems->find()
+            ->select(['value', 'default_value'])
+            ->where(['code' => 'longitude_length'])
+            ->first();
+
+        $default_length = !empty($longitudeData->value)
+            ? (int)$longitudeData->value
+            : (int)$longitudeData->default_value;
+
+        $longitudeValue = $globalData['data']['longitude'];
+
+        // Allow up to N decimal places
+        $pattern = '/^-?\d+(\.\d{1,' . $default_length . '})?$/';
+
+        return preg_match($pattern, $longitudeValue) === 1;
     }
 
     //POCOR-5975 starts

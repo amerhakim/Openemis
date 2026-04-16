@@ -2,14 +2,14 @@
 namespace Log\Controller;
 
 use Log\Controller\AppController;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 
 class LogsController extends AppController {
 	public function initialize() {
 		parent::initialize();
 	}
 
-	public function beforeFilter(Event|\Cake\Event\EventInterface $event) {
+	public function beforeFilter(EventInterface $event) {
 		parent::beforeFilter($event);
 		$this->Auth->allow(['index', 'download']);
 	}

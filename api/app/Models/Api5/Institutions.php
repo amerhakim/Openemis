@@ -2,6 +2,7 @@
 
 namespace App\Models\Api5;
 
+use App\Models\Concerns\WebhookQueueTrait;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use App\Traits\InstitutionScope;
@@ -12,9 +13,13 @@ use Tymon\JWTAuth\Facades\JWTAuth;
 class Institutions extends Model
 {
     use HasFactory;
-use InstitutionScope;
+    use InstitutionScope;
+
+    // POCOR-9257: Configure webhook events
+    use WebhookQueueTrait;
+    protected $webhookEvents = ['created', 'updated', 'deleted'];
     // ✅ Allow mass assignment
-    protected $fillable = ['id', 'name', 'alternative_name', 'code', 'address', 'postal_code', 'contact_person', 'telephone', 'fax', 'email', 'website', 'date_opened', 'year_opened', 'date_closed', 'year_closed', 'longitude', 'latitude', 'logo_name', 'logo_content', 'shift_type', 'classification', 'area_id', 'area_administrative_id', 'institution_locality_id', 'institution_type_id', 'institution_ownership_id', 'institution_status_id', 'institution_sector_id', 'institution_provider_id', 'institution_gender_id', 'security_group_id', 'modified_user_id', 'modified', 'created_user_id', 'created', 'area_id', 'area_administrative_id', 'institution_locality_id', 'institution_type_id', 'institution_ownership_id', 'institution_status_id', 'institution_sector_id', 'institution_provider_id', 'institution_gender_id', 'security_group_id', 'modified_user_id', 'created_user_id'];
+    protected $fillable = ['id', 'name', 'alternative_name', 'code', 'address', 'postal_code', 'contact_person', 'telephone', 'email', 'website', 'date_opened', 'year_opened', 'date_closed', 'year_closed', 'longitude', 'latitude', 'logo_name', 'logo_content', 'shift_type', 'classification','vision', 'mission', 'area_id', 'area_administrative_id', 'institution_locality_id', 'institution_type_id', 'institution_ownership_id', 'institution_status_id', 'institution_sector_id', 'institution_provider_id', 'institution_gender_id', 'security_group_id', 'modified_user_id', 'modified', 'created_user_id', 'created', 'area_id', 'area_administrative_id', 'institution_locality_id', 'institution_type_id', 'institution_ownership_id', 'institution_status_id', 'institution_sector_id', 'institution_provider_id', 'institution_gender_id', 'security_group_id','modified_user_id', 'created_user_id'];
     // ✅ Treat 'modified' and 'created' as timestamps
     protected $dates = ['modified', 'created'];
 
@@ -94,7 +99,6 @@ public function _swaggerPath() {}
                           @OA\Property(property="postal_code", type="string", example=null),
                           @OA\Property(property="contact_person", type="string", example=null),
                           @OA\Property(property="telephone", type="string", example=null),
-                          @OA\Property(property="fax", type="string", example=null),
                           @OA\Property(property="email", type="string", example=null),
                           @OA\Property(property="website", type="string", example=null),
                           @OA\Property(property="date_opened", type="string", format="date", example=null),
@@ -107,6 +111,8 @@ public function _swaggerPath() {}
                           @OA\Property(property="logo_content", type="string", example=null),
                           @OA\Property(property="shift_type", type="integer", example=null),
                           @OA\Property(property="classification", type="integer", example=null),
+                          @OA\Property(property="vision", type="string", example=null),
+                          @OA\Property(property="mission", type="string", example=null),
                           @OA\Property(property="area_id", type="integer", example=null),
                           @OA\Property(property="area_administrative_id", type="integer", example=null),
                           @OA\Property(property="institution_locality_id", type="integer", example=null),
@@ -150,7 +156,6 @@ public function _swaggerList() {}
                      @OA\Property(property="postal_code", type="string", example=null),
                      @OA\Property(property="contact_person", type="string", example=null),
                      @OA\Property(property="telephone", type="string", example=null),
-                     @OA\Property(property="fax", type="string", example=null),
                      @OA\Property(property="email", type="string", example=null),
                      @OA\Property(property="website", type="string", example=null),
                      @OA\Property(property="date_opened", type="string", format="date", example=null),
@@ -163,6 +168,8 @@ public function _swaggerList() {}
                      @OA\Property(property="logo_content", type="string", example=null),
                      @OA\Property(property="shift_type", type="integer", example=null),
                      @OA\Property(property="classification", type="integer", example=null),
+                     @OA\Property(property="vision", type="string", example=null),
+                     @OA\Property(property="mission", type="string", example=null),
                      @OA\Property(property="area_id", type="integer", example=null),
                      @OA\Property(property="area_administrative_id", type="integer", example=null),
                      @OA\Property(property="institution_locality_id", type="integer", example=null),
@@ -244,7 +251,6 @@ public function _swaggerView() {}
                      @OA\Property(property="postal_code", type="string", example=null),
                      @OA\Property(property="contact_person", type="string", example=null),
                      @OA\Property(property="telephone", type="string", example=null),
-                     @OA\Property(property="fax", type="string", example=null),
                      @OA\Property(property="email", type="string", example=null),
                      @OA\Property(property="website", type="string", example=null),
                      @OA\Property(property="date_opened", type="string", format="date", example=null),
@@ -257,6 +263,8 @@ public function _swaggerView() {}
                      @OA\Property(property="logo_content", type="string", example=null),
                      @OA\Property(property="shift_type", type="integer", example=null),
                      @OA\Property(property="classification", type="integer", example=null),
+                     @OA\Property(property="vision", type="string", example=null),
+                     @OA\Property(property="mission", type="string", example=null),
                      @OA\Property(property="area_id", type="integer", example=null),
                      @OA\Property(property="area_administrative_id", type="integer", example=null),
                      @OA\Property(property="institution_locality_id", type="integer", example=null),

@@ -4,7 +4,7 @@ namespace CustomExcel\Model\Table;
 
 use ArrayObject;
 use Cake\ORM\TableRegistry;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Datasource\ResultSetInterface;
 use Cake\Utility\Inflector;
 use Cake\Log\Log;
@@ -58,8 +58,6 @@ class ReportCardsTable extends AppTable
                 'Principal',
                 'DeputyPrincipal',
                 'InstitutionClasses',
-                'InstitutionSubjectStudents',
-                'InstitutionSubjectStudentsWithName',
                 'StudentBehaviours',
                 'InstitutionStudentAbsences',
                 'CompetencyTemplates',
@@ -80,6 +78,8 @@ class ReportCardsTable extends AppTable
                 'OutcomePeriods',
                 'OutcomeSubjects',
                 'StudentOutcomeSubjectComments',
+                'InstitutionSubjectStudentsWithName', // POCOR-9252
+                'InstitutionSubjectStudents', // POCOR-9252
                 'OutcomeCriterias',
                 'StudentOutcomeResults',
                 'GroupAssessmentPeriods',
@@ -92,7 +92,8 @@ class ReportCardsTable extends AppTable
                 'AttendanceAge',
                 'CompetencyPeriodsByTemplate',
                 'InstitutionStudentsReportCardGpa',//POCOR-8222
-                'InstitutionStudentGradeGpa'//POCOR-8222
+                'InstitutionStudentGradeGpa',//POCOR-8222
+                'ClassAndLevelRanking'//POCOR-9232
             ]
         ]);
     }
@@ -113,8 +114,6 @@ class ReportCardsTable extends AppTable
         $events['ExcelTemplates.Model.onExcelTemplateInitialisePrincipal'] = 'onExcelTemplateInitialisePrincipal';
         $events['ExcelTemplates.Model.onExcelTemplateInitialiseDeputyPrincipal'] = 'onExcelTemplateInitialiseDeputyPrincipal';
         $events['ExcelTemplates.Model.onExcelTemplateInitialiseInstitutionClasses'] = 'onExcelTemplateInitialiseInstitutionClasses';
-        $events['ExcelTemplates.Model.onExcelTemplateInitialiseInstitutionSubjectStudents'] = 'onExcelTemplateInitialiseInstitutionSubjectStudents';
-        $events['ExcelTemplates.Model.onExcelTemplateInitialiseInstitutionSubjectStudentsWithName'] = 'onExcelTemplateInitialiseInstitutionSubjectStudentsWithName';
         $events['ExcelTemplates.Model.onExcelTemplateInitialiseStudentBehaviours'] = 'onExcelTemplateInitialiseStudentBehaviours';
         $events['ExcelTemplates.Model.onExcelTemplateInitialiseInstitutionStudentAbsences'] = 'onExcelTemplateInitialiseInstitutionStudentAbsences';
         $events['ExcelTemplates.Model.onExcelTemplateInitialiseCompetencyTemplates'] = 'onExcelTemplateInitialiseCompetencyTemplates';
@@ -137,7 +136,8 @@ class ReportCardsTable extends AppTable
         $events['ExcelTemplates.Model.onExcelTemplateInitialiseAssessmentItemResults'] = 'onExcelTemplateInitialiseAssessmentItemResults';
         $events['ExcelTemplates.Model.onExcelTemplateInitialiseGroupAssessmentItemResults'] = 'onExcelTemplateInitialiseGroupAssessmentItemResults';
         $events['ExcelTemplates.Model.onExcelTemplateInitialiseGroupAssessmentPeriods'] = 'onExcelTemplateInitialiseGroupAssessmentPeriods';
-        $events['ExcelTemplates.Model.afterRenderExcelTemplate'] = 'afterRenderExcelTemplate';
+        $events['ExcelTemplates.Model.onExcelTemplateInitialiseInstitutionSubjectStudents'] = 'onExcelTemplateInitialiseInstitutionSubjectStudents'; // POCOR_9252
+        $events['ExcelTemplates.Model.onExcelTemplateInitialiseInstitutionSubjectStudentsWithName'] = 'onExcelTemplateInitialiseInstitutionSubjectStudentsWithName'; // POCOR_9252
         $events['ExcelTemplates.Model.onExcelTemplateInitialiseOutcomeTemplates'] = 'onExcelTemplateInitialiseOutcomeTemplates';
         $events['ExcelTemplates.Model.onExcelTemplateInitialiseOutcomePeriods'] = 'onExcelTemplateInitialiseOutcomePeriods';
         $events['ExcelTemplates.Model.onExcelTemplateInitialiseOutcomeSubjects'] = 'onExcelTemplateInitialiseOutcomeSubjects';
@@ -151,32 +151,57 @@ class ReportCardsTable extends AppTable
         $events['ExcelTemplates.Model.onExcelTemplateInitialiseSubjectTeacher'] = 'onExcelTemplateInitialiseSubjectTeacher';
         $events['ExcelTemplates.Model.onExcelTemplateInitialiseInstitutionStudentsReportCardGpa'] = 'onExcelTemplateInitialiseInstitutionStudentsReportCardGpa'; //POCOR-8222
         $events['ExcelTemplates.Model.onExcelTemplateInitialiseInstitutionStudentGradeGpa'] = 'onExcelTemplateInitialiseInstitutionStudentGradeGpa'; //POCOR-8222
+        $events['ExcelTemplates.Model.onExcelTemplateInitialiseClassAndLevelRanking'] = 'onExcelTemplateInitialiseClassAndLevelRanking';//POCOR-9232
+        $events['ExcelTemplates.Model.afterRenderExcelTemplate'] = 'afterRenderExcelTemplate';
         return $events;
     }
 
-    public function onExcelTemplateBeforeGenerate(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateBeforeGenerate(EventInterface $event, array $params, ArrayObject $extra)
     {
+////        Log::debug('@ReportCardsTable::onExcelTemplateBeforeGenerate START'); //[TEMP-LOG]
+////        Log::debug('@ReportCardsTable::onExcelTemplateBeforeGenerate params: ' . json_encode($params)); //[TEMP-LOG]
+
         $StudentsReportCards = self::getDynamicTableInstance('Institution.InstitutionStudentsReportCards'); // POCOR-9162
-        if (!$StudentsReportCards->exists($params)) {
+////        Log::debug('@ReportCardsTable::onExcelTemplateBeforeGenerate fetched InstitutionStudentsReportCards class=' . get_class($StudentsReportCards)); //[TEMP-LOG]
+
+        $exists = $StudentsReportCards->exists($params);
+////        Log::debug('@ReportCardsTable::onExcelTemplateBeforeGenerate exists=' . ($exists ? 'true' : 'false')); //[TEMP-LOG]
+
+        if (!$exists) {
             // insert student report card record if it does not exist
             $params['status'] = $StudentsReportCards::IN_PROGRESS;
             $params['started_on'] = date('Y-m-d H:i:s');
+////            Log::debug('@ReportCardsTable::onExcelTemplateBeforeGenerate inserting new record with status=IN_PROGRESS started_on=' . $params['started_on']); //[TEMP-LOG]
             $newEntity = $StudentsReportCards->newEntity($params);
-            $StudentsReportCards->save($newEntity);
-
+            $saved = $StudentsReportCards->save($newEntity);
+            if ($saved) {
+////                Log::debug('@ReportCardsTable::onExcelTemplateBeforeGenerate INSERT SUCCESS id=' . $saved->id); //[TEMP-LOG]
+            } else {
+////                Log::error('@ReportCardsTable::onExcelTemplateBeforeGenerate INSERT FAILED errors=' . json_encode($newEntity->getErrors())); //[TEMP-LOG]
+            }
         } else {
             // update status to in progress if record exists
-            $StudentsReportCards->updateAll([
+////            Log::debug('@ReportCardsTable::onExcelTemplateBeforeGenerate updating existing record to IN_PROGRESS'); //[TEMP-LOG]
+            $updateResult = $StudentsReportCards->updateAll([
                 'status' => $StudentsReportCards::IN_PROGRESS,
                 'started_on' => date('Y-m-d H:i:s')
             ], $params);
+////            Log::debug('@ReportCardsTable::onExcelTemplateBeforeGenerate update affected rows=' . $updateResult); //[TEMP-LOG]
         }
 
+////        Log::debug('@ReportCardsTable::onExcelTemplateBeforeGenerate END'); //[TEMP-LOG]
     }
 
-    public function onExcelTemplateAfterGenerate(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateAfterGenerate(EventInterface $event, array $params, ArrayObject $extra)
     {
+////        Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate START'); //[TEMP-LOG]
+////        Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate params: ' . json_encode($params)); //[TEMP-LOG]
+////        Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate file_path=' . ($extra['file_path'] ?? 'N/A')); //[TEMP-LOG]
+
         $StudentsReportCards = self::getDynamicTableInstance('Institution.InstitutionStudentsReportCards'); // POCOR-9162
+//        Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate fetched InstitutionStudentsReportCards'); //[TEMP-LOG]
+
+//        Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate fetching student report card data with contains'); //[TEMP-LOG]
         $studentReportCardData = $StudentsReportCards
             ->find()
             ->select([
@@ -220,10 +245,18 @@ class ReportCardsTable extends AppTable
             ])
             ->first();
 
+        if (!$studentReportCardData) {
+//            Log::error('@ReportCardsTable::onExcelTemplateAfterGenerate FAILED: No student report card data found for params: ' . json_encode($params)); //[TEMP-LOG]
+            return;
+        }
+//        Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate found student report card id=' . $studentReportCardData->id); //[TEMP-LOG]
+
         // set filename
         $fileName = $studentReportCardData->institution->code . '_' . $studentReportCardData->report_card->code . '_' . $studentReportCardData->student->openemis_no . '_' . $studentReportCardData->student->name . '.' . $this->fileType;
+//        Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate generated filename: ' . $fileName); //[TEMP-LOG]
         $filepath = $extra['file_path'];
         $fileContent = file_get_contents($filepath);
+//        Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate read file size=' . strlen($fileContent) . ' bytes'); //[TEMP-LOG]
         $status = $StudentsReportCards::GENERATED;
 
         //POCOR-6716[START]
@@ -231,27 +264,33 @@ class ReportCardsTable extends AppTable
         $timeZone = $ConfigItems->value("time_zone");
         date_default_timezone_set($timeZone);
         $currentTimeZone = date("Y-m-d H:i:s");
+//        Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate using timezone=' . $timeZone . ' current=' . $currentTimeZone); //[TEMP-LOG]
         //POCOR-6716[END]
 
+//        Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate updating InstitutionStudentsReportCards with file'); //[TEMP-LOG]
         // save file
-        $StudentsReportCards->updateAll([
+        $updateResult = $StudentsReportCards->updateAll([
             'status' => $status,
             'completed_on' => $currentTimeZone, //POCOR-6716
             'file_name' => $fileName,
             'file_content' => $fileContent
         ], $params);
+//        Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate update affected rows=' . $updateResult); //[TEMP-LOG]
 
         //POCOR-7319 starts
         //saving generated report card entries in reprt_card_processes_table
         $ReportCardProcesses = self::getDynamicTableInstance('ReportCard.ReportCardProcesses'); // POCOR-9162
+//        Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate querying ReportCardProcesses to update status'); //[TEMP-LOG]
         $ReportCardProcessesData = $ReportCardProcesses->find()
             ->where([
                 'report_card_id' => $params['report_card_id'],
                 'institution_class_id' => $params['institution_class_id'],
                 'student_id' => $params['student_id']])->toArray();
 
-        if (!empty($ReportCardProcessesData)) {
+//        Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate found ' . count($ReportCardProcessesData) . ' ReportCardProcesses records'); //[TEMP-LOG]
 
+        if (!empty($ReportCardProcessesData)) {
+            $savedCount = 0;
             foreach ($ReportCardProcessesData as $key => $val) {
                 $todayDate = FrozenTime::parse('now');
                 $_now = $todayDate->i18nFormat('yyyy-MM-dd HH:mm:ss');
@@ -259,8 +298,16 @@ class ReportCardsTable extends AppTable
                 $modified = $_now;
                 $ReportCardProcessesEntity = $this->patchEntity($val, ['status' => $status, 'modified' => $modified], ['validate' => false]);
 
-                $ReportCardProcesses->save($ReportCardProcessesEntity);
+                $saved = $ReportCardProcesses->save($ReportCardProcessesEntity);
+                if ($saved) {
+                    $savedCount++;
+                } else {
+//                    Log::error('@ReportCardsTable::onExcelTemplateAfterGenerate FAILED to update ReportCardProcesses id=' . $val->id); //[TEMP-LOG]
+                }
             }
+//            Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate updated ' . $savedCount . '/' . count($ReportCardProcessesData) . ' ReportCardProcesses to COMPLETED'); //[TEMP-LOG]
+        } else {
+//            Log::debug('@ReportCardsTable::onExcelTemplateAfterGenerate no ReportCardProcesses records found'); //[TEMP-LOG]
         }
         //POCOR-7319 ends
 
@@ -273,9 +320,12 @@ class ReportCardsTable extends AppTable
         // ]);
     }
 
-    public function afterRenderExcelTemplate(Event $event, ArrayObject $extra, $controller)
+    public function afterRenderExcelTemplate(EventInterface $event, ArrayObject $extra, $controller)
     {
+//        Log::debug('@ReportCardsTable::afterRenderExcelTemplate START'); //[TEMP-LOG]
         $params = $extra['params'];
+//        Log::debug('@ReportCardsTable::afterRenderExcelTemplate params: ' . json_encode($params)); //[TEMP-LOG]
+
         $url = [
             'plugin' => 'Institution',
             'controller' => 'Institutions',
@@ -285,26 +335,43 @@ class ReportCardsTable extends AppTable
             'report_card_id' => $params['report_card_id'],
             'academic_period_id' => $params['academic_period_id']
         ];
+//        Log::debug('@ReportCardsTable::afterRenderExcelTemplate redirecting to: ' . json_encode($url)); //[TEMP-LOG]
 
         $event->stopPropagation();
+//        Log::debug('@ReportCardsTable::afterRenderExcelTemplate stopping propagation and redirecting'); //[TEMP-LOG]
         return $controller->redirect($url);
     }
 
-    public function onExcelTemplateInitialiseReportCards(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseReportCards(EventInterface $event, array $params, ArrayObject $extra)
     {
+//        Log::debug('@ReportCardsTable::onExcelTemplateInitialiseReportCards START'); //[TEMP-LOG]
         if (isset($params['report_card_id'])) {
+//            Log::debug('@ReportCardsTable::onExcelTemplateInitialiseReportCards fetching report_card_id=' . $params['report_card_id']); //[TEMP-LOG]
             $ReportCards = self::getDynamicTableInstance('ReportCard.ReportCards'); // POCOR-9162
-            $entity = $ReportCards->get($params['report_card_id'], ['contain' => ['AcademicPeriods', 'EducationGrades.EducationProgrammes.EducationCycles.EducationLevels']]);
+//            Log::debug('@ReportCardsTable::onExcelTemplateInitialiseReportCards fetched ReportCards class=' . get_class($ReportCards)); //[TEMP-LOG]
+            try {
+                $entity = $ReportCards->get($params['report_card_id'], ['contain' => ['AcademicPeriods', 'EducationGrades.EducationProgrammes.EducationCycles.EducationLevels']]);
+//                Log::debug('@ReportCardsTable::onExcelTemplateInitialiseReportCards loaded report card: code=' . $entity->code . ' name=' . $entity->name); //[TEMP-LOG]
+            } catch (\Exception $e) {
+//                Log::error('@ReportCardsTable::onExcelTemplateInitialiseReportCards FAILED to fetch report_card_id=' . $params['report_card_id'] . ': ' . $e->getMessage()); //[TEMP-LOG]
+                throw $e;
+            }
 
             $extra['report_card_start_date'] = $entity->start_date;
             $extra['report_card_end_date'] = $entity->end_date;
             $extra['report_card_education_grade_id'] = $entity->education_grade_id;
+//            Log::debug('@ReportCardsTable::onExcelTemplateInitialiseReportCards set extra vars: start_date=' . $entity->start_date . ' end_date=' . $entity->end_date . ' education_grade_id=' . $entity->education_grade_id); //[TEMP-LOG]
 
-            return $entity->toArray();
+            $result = $entity->toArray();
+//            Log::debug('@ReportCardsTable::onExcelTemplateInitialiseReportCards returning array with keys=' . implode(',', array_keys($result))); //[TEMP-LOG]
+            return $result;
+        } else {
+//            Log::warning('@ReportCardsTable::onExcelTemplateInitialiseReportCards report_card_id NOT set in params'); //[TEMP-LOG]
+            return null;
         }
     }
 
-    public function onExcelTemplateInitialiseInstitutionStudentsReportCards(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseInstitutionStudentsReportCards(EventInterface $event, array $params, ArrayObject $extra)
     {
         $StudentsGpa = self::getDynamicTableInstance('Institution.InstitutionStudentsGpa'); // POCOR-9162
         if (isset($params['report_card_id'], $params['student_id'], $params['institution_id'], $params['academic_period_id'], $extra['report_card_education_grade_id'])) {
@@ -314,6 +381,12 @@ class ReportCardsTable extends AppTable
             $education_grade_id = $params['education_grade_id'];
             $academic_period_id = $params['academic_period_id'];
             $report_card_id = $params['report_card_id'] ?? null; //POCOR-9196
+
+            $ReportCards = self::getDynamicTableInstance('ReportCard.ReportCards');
+            $reportCard = $ReportCards->get($report_card_id);
+
+            $reportStartDate = $reportCard->start_date;
+            $reportEndDate   = $reportCard->end_date;
 
             if (!empty($student_id) && !empty($institution_id) &&
                 !empty($education_grade_id) && !empty($academic_period_id)) {
@@ -326,7 +399,9 @@ class ReportCardsTable extends AppTable
                     $student_id,
                     $academic_period_id,
                     $institution_id,
-                    $education_grade_id);
+                    $education_grade_id,
+                    $reportStartDate,
+                    $reportEndDate);
             }
 
             $StudentsReportCards = self::getDynamicTableInstance('Institution.InstitutionStudentsReportCards');
@@ -510,7 +585,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseFirstGuardian(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseFirstGuardian(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['student_id'])) {
             $StudentGuardians = self::getDynamicTableInstance('Student.Guardians'); // POCOR-9162
@@ -572,7 +647,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseExtracurriculars(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseExtracurriculars(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['student_id']) && isset($extra['report_card_start_date']) && isset($extra['report_card_end_date'])) {
 
@@ -606,7 +681,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseAwards(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseAwards(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['student_id']) && isset($extra['report_card_start_date']) && isset($extra['report_card_end_date'])) {
 
@@ -633,7 +708,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseAdmissions(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseAdmissions(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['student_id']) && isset($params['academic_period_id']) && isset($params['institution_id']) && isset($extra['report_card_education_grade_id'])) {
 
@@ -661,7 +736,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseInstitutionStudentsReportCardsComments(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseInstitutionStudentsReportCardsComments(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['report_card_id']) && isset($params['student_id']) && isset($params['institution_id']) && isset($params['academic_period_id']) && isset($extra['report_card_education_grade_id'])) {
             $StudentsReportCardsComments = self::getDynamicTableInstance('Institution.InstitutionStudentsReportCardsComments'); // POCOR-9162
@@ -763,16 +838,38 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseInstitutions(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseInstitutions(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['institution_id'])) {
+
             $Institutions = self::getDynamicTableInstance('Institution.Institutions'); // POCOR-9162
-            $entity = $Institutions->get($params['institution_id'], ['contain' => ['Providers', 'Areas', 'AreaAdministratives']]);
+
+            $entity = $Institutions->get(
+                $params['institution_id'],
+                [
+                    'contain' => [
+                        'Providers',
+                        'Areas',
+                        'AreaAdministratives'
+                    ]
+                ]
+            );
+
+            // Set fax to empty (as you already do)
+            $entity->fax = '';
+
+            // Safe read: use AreaAdministratives.name if present
+            if (!empty($entity->area_administrative) && !empty($entity->area_administrative->name)) {
+                $entity->address_area = $entity->area_administrative->name;
+            } else {
+                $entity->address_area = '';
+            }
+
             return $entity;
         }
     }
 
-    public function onExcelTemplateInitialisePrincipal(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialisePrincipal(EventInterface $event, array $params, ArrayObject $extra)
     {
         //POCOR-8013 rewritten
         if (isset($params['institution_id'])) {
@@ -781,17 +878,37 @@ class ReportCardsTable extends AppTable
             $institutionId = $params['institution_id'];
             //POCOR-8093 to fetch staff position
             $StaffPositionTitles = self::getDynamicTableInstance('Institution.StaffPositionTitles'); // POCOR-9162
-            $staffPosnId = $StaffPositionTitles->getPrincipalRoleId();
-            $staff = self::getInstitutionSecurityStaff($institutionId, $staffPosnId);
+            $staffPosnIds = $StaffPositionTitles->getPrincipalRoleId($staffRoleId); //POCOR-9413
+            $staff = self::getInstitutionSecurityStaff($institutionId, $staffPosnIds); //POCOR-9442 - now returns array
+
+            //POCOR-9498[START]
+            // if (!empty($staff)) {
+            //     $staff->principal = $staff->user->name;
+            //     $staff->principal_gender = $staff->gender;
+            //     //POCOR-9413 -- if preferred name is empty then return '-'
+            //     if (empty($staff->user->preferred_name)) {
+            //         $staff->user->preferred_name = '-';
+            //     }
+            // }
             if (!empty($staff)) {
-                $staff->principal = $staff->user->name;
-                $staff->principal_gender = $staff->gender;
+                if (!empty($staff->user)) {
+
+                    $staff->principal = $staff->user->name ?? '-';
+                    $staff->principal_gender = $staff->gender ?? '-';
+                    if (empty($staff->user->preferred_name)) {
+                        $staff->user->preferred_name = '-';
+                    }
+                } else {
+                    $staff->principal = '-';
+                    $staff->principal_gender = '-';
+                }
             }
+            //POCOR-9498[END]
             return $staff;
         }
     }
 
-    public function onExcelTemplateInitialiseDeputyPrincipal(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseDeputyPrincipal(EventInterface $event, array $params, ArrayObject $extra)
     {
         //POCOR-8013 rewritten
         if (isset($params['institution_id'])) {
@@ -810,7 +927,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseInstitutionClasses(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseInstitutionClasses(EventInterface $event, array $params, ArrayObject $extra)
     {
 
         if (isset($params['institution_class_id'])) {
@@ -867,11 +984,18 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseInstitutionSubjectStudents(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseInstitutionSubjectStudents(EventInterface $event, array $params, ArrayObject $extra)
     {
-        if (isset($params['student_id']) && isset($params['institution_class_id']) && isset($params['institution_id']) && isset($params['academic_period_id']) && isset($extra['report_card_education_grade_id'])) {
+        // POCOR_9252
+        if (isset($params['student_id'])
+            && isset($params['institution_class_id'])
+            && isset($params['institution_id'])
+            && isset($params['academic_period_id'])
+            && isset($extra['report_card_education_grade_id'])
+            && isset($extra['total_results'])
+        ) {
             $SubjectStudents = self::getDynamicTableInstance('Institution.InstitutionSubjectStudents'); // POCOR-9162
-            $entity = $SubjectStudents->find()
+            $entities = $SubjectStudents->find()
                 ->where([
                     $SubjectStudents->aliasField('student_id') => $params['student_id'],
                     $SubjectStudents->aliasField('institution_class_id') => $params['institution_class_id'],
@@ -879,13 +1003,22 @@ class ReportCardsTable extends AppTable
                     $SubjectStudents->aliasField('academic_period_id') => $params['academic_period_id'],
                     $SubjectStudents->aliasField('education_grade_id') => $extra['report_card_education_grade_id']
                 ])
-                ->enableHydration(false)
+                ->disableHydration()
                 ->toArray();
-            return $entity;
+            $totalResults = $extra['total_results'] ?? [];
+            foreach ($entities as &$entity) {
+                $sid = $entity['student_id'];
+                $sub = $entity['education_subject_id'];
+                $entity['total_mark'] = $totalResults[$sid][$sub] ?? null;
+            }
+            unset($entity); // break the reference
+//            Log::debug(print_r(['$entities' => $entities],true));
+//            Log::debug(print_r(['$totalResults' => $totalResults],true));
+            return $entities;
         }
     }
 
-    public function onExcelTemplateInitialiseInstitutionSubjectStudentsWithName(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseInstitutionSubjectStudentsWithName(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['student_id']) && isset($params['institution_class_id']) && isset($params['institution_id']) && isset($params['academic_period_id']) && isset($extra['report_card_education_grade_id'])) {
             $SubjectStudents = self::getDynamicTableInstance('Institution.InstitutionSubjectStudents'); // POCOR-9162
@@ -922,7 +1055,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseStudentBehaviours(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseStudentBehaviours(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['student_id']) && isset($params['institution_id']) && isset($extra['report_card_start_date']) && isset($extra['report_card_end_date'])) {
             $StudentBehaviours = self::getDynamicTableInstance('Institution.StudentBehaviours'); // POCOR-9162
@@ -940,7 +1073,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseInstitutionStudentAbsencesOldOne(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseInstitutionStudentAbsencesOldOne(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['institution_class_id']) && isset($params['institution_id']) && isset($params['student_id']) && isset($extra['report_card_start_date']) && isset($extra['report_card_end_date'])) {
 
@@ -1023,9 +1156,14 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseInstitutionStudentAbsences(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseInstitutionStudentAbsences(EventInterface $event, array $params, ArrayObject $extra)
     {
-        if (isset($params['institution_class_id']) && isset($params['institution_id']) && isset($params['student_id']) && isset($extra['report_card_start_date']) && isset($extra['report_card_end_date'])) {
+//        Log::debug(print_r($params, true));
+        if (isset($params['institution_class_id'])
+            && isset($params['institution_id'])
+            && isset($params['student_id'])
+            && isset($extra['report_card_start_date'])
+            && isset($extra['report_card_end_date'])) {
 
             //POCOR-7040
             $startDate = $extra['report_card_start_date']->format('Y-m-d');
@@ -1053,7 +1191,9 @@ class ReportCardsTable extends AppTable
                     $InstitutionStudentAbsenceDetails->aliasField('student_id') => $params['student_id'],
                     $InstitutionStudentAbsenceDetails->aliasField('academic_period_id') => $params['academic_period_id'], //POCOR-7128
                     $InstitutionStudentAbsenceDetails->aliasField('education_grade_id') => $params['education_grade_id'], //POCOR-7128
-                    $InstitutionStudentAbsenceDetails->aliasField('institution_class_id') => $params['institution_class_id'] //POCOR-7128
+                    $InstitutionStudentAbsenceDetails->aliasField('institution_class_id') => $params['institution_class_id'], //POCOR-7128
+                    $InstitutionStudentAbsenceDetails->aliasField('date >=') => $startDate,//POCOR-9298
+                    $InstitutionStudentAbsenceDetails->aliasField('date <=') => $endDate//POCOR-9298
                 ])
                 ->group([$InstitutionStudentAbsenceDetails->aliasField('date')])
                 ->enableHydration(false)
@@ -1296,6 +1436,7 @@ class ReportCardsTable extends AppTable
             AND institution_student_absence_details.institution_id = $institution_id
             AND institution_student_absence_details.institution_class_id = $institution_class_id
             AND institution_student_absence_details.education_grade_id = $education_grade_id
+            AND institution_student_absence_details.date BETWEEN '$startDate' AND '$endDate'
             GROUP BY institution_student_absence_details.academic_period_id
                 ,institution_student_absence_details.institution_id
                 ,institution_student_absence_details.education_grade_id
@@ -1326,16 +1467,16 @@ class ReportCardsTable extends AppTable
             ,attend_info.student_id");
             //POCOR-8902 end
             $getData = $sqlQuery->fetchAll('assoc');
-            $results['EXCUSED']['number_of_days'] = $getData[0]['excused_absence_counter'];
-            $results['UNEXCUSED']['number_of_days'] = $getData[0]['unexcused_absence_counter'];
-            $results['LATE']['number_of_days'] = $getData[0]['late_absence_counter'];
+            $results['EXCUSED']['number_of_days'] = $getData[0]['excused_absence_counter'] ?? 0;
+            $results['UNEXCUSED']['number_of_days'] = $getData[0]['unexcused_absence_counter'] ?? 0;
+            $results['LATE']['number_of_days'] = $getData[0]['late_absence_counter'] ?? 0;
             //POCOR-8017::end
             $results['TOTAL_ABSENCE']['number_of_days'] = count($total_count_arr);
             return $results;
         }
     }
 
-    public function onExcelTemplateInitialiseCompetencyTemplates(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseCompetencyTemplates(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['academic_period_id']) && isset($extra['report_card_education_grade_id']) && isset($extra['report_card_start_date']) && isset($extra['report_card_end_date'])) {
             $CompetencyTemplates = self::getDynamicTableInstance('Competency.CompetencyTemplates'); // POCOR-9162
@@ -1362,7 +1503,7 @@ class ReportCardsTable extends AppTable
 
 
     //POCOR-7315::Start
-    public function onExcelTemplateInitialiseAttendanceAge(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseAttendanceAge(EventInterface $event, array $params, ArrayObject $extra)
     {
         $EducationGradesTable = self::getDynamicTableInstance('Education.EducationGrades'); // POCOR-9162
         $ConfigItemsTable = self::getDynamicTableInstance('Configuration.ConfigItems'); // POCOR-9162
@@ -1383,7 +1524,7 @@ class ReportCardsTable extends AppTable
     }
     //POCOR-7315::END
     //POCOR-7315::Start
-    public function onExcelTemplateInitialiseCompetencyPeriodsByTemplate(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseCompetencyPeriodsByTemplate(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['academic_period_id']) && isset($extra['competency_templates_ids']) && !empty($extra['competency_templates_ids']) && isset($extra['report_card_start_date']) && isset($extra['report_card_end_date'])) {
             $CompetencyPeriods = self::getDynamicTableInstance('Competency.CompetencyPeriods'); // POCOR-9162
@@ -1508,7 +1649,7 @@ class ReportCardsTable extends AppTable
 
     //POCOR-7315::END
 
-    public function onExcelTemplateInitialiseCompetencyPeriods(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseCompetencyPeriods(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['academic_period_id']) && isset($extra['competency_templates_ids']) && !empty($extra['competency_templates_ids']) && isset($extra['report_card_start_date']) && isset($extra['report_card_end_date'])) {
             $CompetencyPeriods = self::getDynamicTableInstance('Competency.CompetencyPeriods'); // POCOR-9162
@@ -1528,7 +1669,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseCompetencyItems(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseCompetencyItems(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['academic_period_id']) && isset($extra['competency_templates_ids']) && !empty($extra['competency_templates_ids']) && isset($extra['competency_periods_ids']) && !empty($extra['competency_periods_ids'])) {
             $CompetencyItems = self::getDynamicTableInstance('Competency.CompetencyItems'); // POCOR-9162
@@ -1548,7 +1689,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseCompetencyCriterias(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseCompetencyCriterias(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['academic_period_id']) && isset($extra['competency_templates_ids']) && !empty($extra['competency_templates_ids']) && isset($extra['competency_periods_ids']) && !empty($extra['competency_periods_ids'])) {
             $CompetencyCriterias = self::getDynamicTableInstance('Competency.CompetencyCriterias'); // POCOR-9162
@@ -1568,7 +1709,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseStudentCompetencyPeriodComments(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseStudentCompetencyPeriodComments(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($extra['competency_templates_ids']) && !empty($extra['competency_templates_ids']) && isset($extra['competency_periods_ids']) && !empty($extra['competency_periods_ids']) && isset($params['student_id']) && isset($params['institution_id']) && isset($params['academic_period_id'])) {
             $CompetencyPeriodComments = self::getDynamicTableInstance('Institution.InstitutionCompetencyPeriodComments'); // POCOR-9162
@@ -1587,26 +1728,46 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseStudentCompetencyItemComments(Event $event, array $params, ArrayObject $extra)
-    {
-        if (isset($extra['competency_templates_ids']) && !empty($extra['competency_templates_ids']) && isset($extra['competency_periods_ids']) && !empty($extra['competency_periods_ids']) && isset($params['student_id']) && isset($params['institution_id']) && isset($params['academic_period_id'])) {
-            $CompetencyItemComments = self::getDynamicTableInstance('Institution.InstitutionCompetencyItemComments'); // POCOR-9162
+    public function onExcelTemplateInitialiseStudentCompetencyItemComments(
+        EventInterface $event,
+        array $params,
+        ArrayObject $extra
+    ) {
+        if (
+            !empty($extra['competency_templates_ids']) &&
+            !empty($extra['competency_periods_ids']) &&
+            !empty($params['student_id']) &&
+            !empty($params['institution_id']) &&
+            !empty($params['academic_period_id'])
+        ) {
+            $Table = self::getDynamicTableInstance('Institution.InstitutionCompetencyItemComments');
 
-            $entity = $CompetencyItemComments->find()
+            $rows = $Table->find()
                 ->where([
-                    $CompetencyItemComments->aliasField('competency_template_id IN ') => $extra['competency_templates_ids'],
-                    $CompetencyItemComments->aliasField('competency_period_id IN ') => $extra['competency_periods_ids'],
-                    $CompetencyItemComments->aliasField('student_id') => $params['student_id'],
-                    $CompetencyItemComments->aliasField('institution_id') => $params['institution_id'],
-                    $CompetencyItemComments->aliasField('academic_period_id') => $params['academic_period_id'],
+                    $Table->aliasField('competency_template_id IN') => $extra['competency_templates_ids'],
+                    $Table->aliasField('competency_period_id IN')   => $extra['competency_periods_ids'],
+                    $Table->aliasField('student_id')                => $params['student_id'],
+                    $Table->aliasField('institution_id')            => $params['institution_id'],
+                    $Table->aliasField('academic_period_id')        => $params['academic_period_id'],
                 ])
                 ->toArray();
 
-            return $entity;
+            // ----------------------------------------
+            // SAFETY MODE: create structured empty rows
+            // ----------------------------------------
+            if (empty($rows)) {
+                $rows = $this->buildEmptyCommentsRows($extra, $Table, $params);
+            }
+
+            return $rows;
         }
+
+        return [];
     }
 
-    public function onExcelTemplateInitialiseCompetencyCriteriasWithResults(Event $event, array $params, ArrayObject $extra)
+
+
+    public function onExcelTemplateInitialiseCompetencyCriteriasWithResults(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['student_id']) && isset($params['institution_id']) && isset($params['academic_period_id']) && isset($extra['competency_templates_ids']) && !empty($extra['competency_templates_ids']) && isset($extra['competency_periods_ids']) && !empty($extra['competency_periods_ids']) && isset($params['academic_period_id'])) {
             $CompetencyCriterias = self::getDynamicTableInstance('Competency.CompetencyCriterias'); // POCOR-9162
@@ -1661,7 +1822,59 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseStudentCompetencyResults(Event $event, array $params, ArrayObject $extra)
+    private function buildEmptyCommentsRows(ArrayObject $extra, $Table, array $params)
+    {
+        $result = [];
+
+        $templateIds = (array)$extra['competency_templates_ids'];
+        $periodIds   = (array)$extra['competency_periods_ids'];
+
+        // Optional: competency items & criteria (if available in vars)
+        $items = $extra['vars']['CompetencyItems']['id'] ?? [];
+        $criterias = $extra['vars']['CompetencyCriterias']['id'] ?? [];
+
+        foreach ($templateIds as $templateId) {
+            foreach ($periodIds as $periodId) {
+
+                foreach ($items as $itemId) {
+
+                    // If there are no criteria — still return one entity
+                    if (empty($criterias)) {
+                        $result[] = $Table->newEntity([
+                            'competency_template_id' => $templateId,
+                            'competency_period_id'   => $periodId,
+                            'competency_item_id'     => $itemId,
+                            'competency_criteria_id' => null,
+                            'student_id'             => $params['student_id'],
+                            'institution_id'         => $params['institution_id'],
+                            'academic_period_id'     => $params['academic_period_id'],
+                            'comments'               => ""
+                        ]);
+                    } else {
+                        foreach ($criterias as $criteriaId) {
+                            $result[] = $Table->newEntity([
+                                'competency_template_id' => $templateId,
+                                'competency_period_id'   => $periodId,
+                                'competency_item_id'     => $itemId,
+                                'competency_criteria_id' => $criteriaId,
+                                'student_id'             => $params['student_id'],
+                                'institution_id'         => $params['institution_id'],
+                                'academic_period_id'     => $params['academic_period_id'],
+                                'comments'               => ""
+                            ]);
+                        }
+                    }
+
+                }
+
+            }
+        }
+
+        return $result;
+    }
+
+
+    public function onExcelTemplateInitialiseStudentCompetencyResults(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($extra['competency_templates_ids']) && !empty($extra['competency_templates_ids']) && isset($extra['competency_periods_ids']) && !empty($extra['competency_periods_ids']) && isset($params['student_id']) && isset($params['institution_id']) && isset($params['academic_period_id'])) {
             $StudentCompetencyResults = self::getDynamicTableInstance('Institution.InstitutionCompetencyResults'); // POCOR-9162
@@ -1681,7 +1894,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseAssessments(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseAssessments(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['academic_period_id']) && isset($extra['report_card_education_grade_id'])) {
             $Assessments = self::getDynamicTableInstance('Assessment.Assessments'); // POCOR-9162
@@ -1700,7 +1913,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseAssessmentPeriods(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseAssessmentPeriods(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($extra['assessment_id']) && isset($extra['report_card_start_date']) && isset($extra['report_card_end_date'])) {
             $AssessmentPeriods = self::getDynamicTableInstance('Assessment.AssessmentPeriods'); // POCOR-9162
@@ -1713,21 +1926,36 @@ class ReportCardsTable extends AppTable
                     'end_date <=' => $extra['report_card_end_date']
                 ])
                 ->order(['start_date'])
-                ->enableHydration(false); //POCOR-8798
+                ->disableHydration(); // POCOR_9252
             $results = $query->toArray();
+            $only_results = $results;
+// grab the last entity // POCOR_9252 start
+            $last = end($results);
 
+// clone it so you don’t modify the original
+            $total = $last;
+
+// override the bits you want
+            $total['id']   = 0;
+            $total['name'] = __('Total Period Mark');
+            $total['weight'] = 0;
+
+// append it
+            $results[] = $total;
             if (!empty($results)) {
-                $extra['assessment_period_ids'] = array_column($results, 'id');
+                $extra['full_assessment_period_ids'] = array_column($results, 'weight', 'id');
+                $extra['assessment_period_ids'] = array_column($only_results, 'weight', 'id');
             }
+            // POCOR_9252 end
 
-            return $results;
+            return $only_results;
         }
     }
 
 
 
 
-    public function onExcelTemplateInitialiseAssessmentItems(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseAssessmentItems(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($extra['assessment_id']) && isset($params['institution_class_id'])) {
             $AssessmentItems = self::getDynamicTableInstance('Assessment.AssessmentItems'); // POCOR-9162
@@ -1754,7 +1982,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseSubjectTeacher(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseSubjectTeacher(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($extra['assessment_id']) && isset($params['institution_class_id'])) {
             //Start: POCOR-6769
@@ -1847,7 +2075,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseAssessmentItemsStudentSubjects(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseAssessmentItemsStudentSubjects(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['institution_class_id']) && isset($params['student_id']) && isset($params['institution_id']) && isset($params['education_grade_id']) && isset($params['academic_period_id'])) {
 
@@ -1896,7 +2124,16 @@ class ReportCardsTable extends AppTable
 
             // to only process the query if the class has subjects
             $conditions = [];
+
             if (!empty($subjectList)) {
+                $conditions = [ // POCOR_9252
+                    $AssessmentItemResults->aliasField('institution_id') => $params['institution_id'],
+                    $AssessmentItemResults->aliasField('student_id') => $params['student_id'],
+                    $AssessmentItemResults->aliasField('education_grade_id') => $extra['report_card_education_grade_id'],
+                    $AssessmentItemResults->aliasField('academic_period_id') => $params['academic_period_id'],
+                    $AssessmentItemResults->aliasField('education_subject_id IN') => $subjectList
+                ];
+
                 //POCOR-8798
                 if ($extra['assessment_id'] === null) {
                     $conditions[$AssessmentItemResults->aliasField('assessment_id IS')] = null;  // Handle null explicitly
@@ -1905,18 +2142,15 @@ class ReportCardsTable extends AppTable
                 }
 
                 if(isset($extra['assessment_period_ids']) && !empty($extra['assessment_period_ids'])) {
-                    $conditions[$AssessmentItemResults->aliasField('assessment_period_id IN')] = $extra['assessment_period_ids'];
+                    $periodIds = [0];
+                    if (!empty($extra['assessment_period_ids'])) {
+                        // extract only the IDs (the keys of the id=>weight array)
+                        $periodIds = array_keys($extra['assessment_period_ids']);
+                    }
+                    $conditions[$AssessmentItemResults->aliasField('assessment_period_id IN')] = $periodIds;
                 }
+                // POCOR_9252 end
 
-                $conditions = [
-                    //$AssessmentItemResults->aliasField('assessment_id') => $extra['assessment_id'],
-                    //$AssessmentItemResults->aliasField('assessment_period_id IN ') => $extra['assessment_period_ids'],
-                    $AssessmentItemResults->aliasField('institution_id') => $params['institution_id'],
-                    $AssessmentItemResults->aliasField('student_id') => $params['student_id'],
-                    $AssessmentItemResults->aliasField('education_grade_id') => $extra['report_card_education_grade_id'],
-                    $AssessmentItemResults->aliasField('academic_period_id') => $params['academic_period_id'],
-                    $AssessmentItemResults->aliasField('education_subject_id IN') => $subjectList
-                ];
             } else {
                 $conditions = ['1 = 0'];
             }
@@ -1959,12 +2193,19 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseAssessmentItemsWithResults(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseAssessmentItemsWithResults(EventInterface $event, array $params, ArrayObject $extra)
     {
-        if (isset($params['institution_class_id']) && isset($extra['assessment_id']) && isset($extra['assessment_period_ids']) && !empty($extra['assessment_period_ids']) && isset($params['institution_id']) && isset($params['student_id']) && isset($extra['report_card_education_grade_id']) && isset($params['academic_period_id'])) {
+        if (isset($params['institution_class_id']) && isset($extra['assessment_id']) &&
+            isset($extra['assessment_period_ids'])
+            && !empty($extra['assessment_period_ids'])
+            && isset($params['institution_id']) && isset($params['student_id']) && isset($extra['report_card_education_grade_id']) && isset($params['academic_period_id'])) {
 
             $AssessmentItems = self::getDynamicTableInstance('Assessment.AssessmentItems');
-
+            $periodIds = [0]; // POCOR_9252 start
+            if (!empty($extra['assessment_period_ids'])) {
+                // extract only the IDs (the keys of the id=>weight array)
+                $periodIds = array_keys($extra['assessment_period_ids']);
+            } // POCOR_9252 end
             $entity = $AssessmentItems->find()
                 ->find('assessmentItemsInClass', [
                     'assessment_id' => $extra['assessment_id'],
@@ -1982,7 +2223,7 @@ class ReportCardsTable extends AppTable
                     'AssessmentItemResults.student_id = ' . $params['student_id'],
                     'AssessmentItemResults.education_grade_id = ' . $extra['report_card_education_grade_id'],
                     'AssessmentItemResults.academic_period_id = ' . $params['academic_period_id'],
-                    'AssessmentItemResults.assessment_period_id IN ' => $extra['assessment_period_ids'],
+                    'AssessmentItemResults.assessment_period_id IN ' => $periodIds, // POCOR_9252
                     'AssessmentItemResults.institution_id = ' . $params['institution_id']
                 ])
                 ->distinct()
@@ -2002,14 +2243,14 @@ class ReportCardsTable extends AppTable
      * POCOR-9143: Centralized mark calculation and formatting logic to reduce redundancy and ensure consistency
      * across the application (UI and export tools).
      *
-     * @param \Cake\Event\Event $event The event object
+     * @param \Cake\Event\EventInterface $event The event object
      * @param \ArrayAccess $params Parameters passed to the event listener (student_id, institution_class_id, etc.)
      * @param \ArrayAccess $extra Extra context data (assessment_id, assessment_period_ids, etc.)
      * @return array The search results.
      *
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
-    public function onExcelTemplateInitialiseAssessmentItemResults(Event $event, array $params, ArrayObject $extra): array
+    public function onExcelTemplateInitialiseAssessmentItemResults(EventInterface $event, array $params, ArrayObject $extra): array
     {
         $student_id = $params['student_id'];
         $institution_id = $params['institution_id'];
@@ -2025,7 +2266,11 @@ class ReportCardsTable extends AppTable
             $AssessmentItemResults = self::getDynamicTableInstance('Assessment.AssessmentItemResults');
 
             $AssessmentItems = self::getDynamicTableInstance('Assessment.AssessmentItems');
-
+            $periodIds = [0]; // POCOR_9252 start
+            if (!empty($extra['assessment_period_ids'])) {
+                // extract only the IDs (the keys of the id=>weight array)
+                $periodIds = array_keys($extra['assessment_period_ids']);
+            } // POCOR_9252 end
 
             // to only process the query if the class has subjects
 
@@ -2039,10 +2284,16 @@ class ReportCardsTable extends AppTable
                     'class_id' => $params['institution_class_id']
                 ])
                 ->toArray();
-
-            // 🦕 Loop through subjects and collect latest marks
+            // POCOR_9252  start
+            $assessmentPeriods = $extra['assessment_period_ids'];
+//            Log::debug(print_r(['$assessmentPeriods' => $assessmentPeriods],true));
+            // Loop through subjects and collect latest marks
             foreach ($subjectList as $subjectId) {
-                foreach ($extra['assessment_period_ids'] as $periodId) {
+                foreach ($periodIds as $periodId) {
+                    if(!$periodId){
+                        continue;
+                    }
+                    // POCOR_9252 end
                     $options = [
                         'student_id' => $student_id,
                         'institution_id' => $institution_id,
@@ -2058,17 +2309,24 @@ class ReportCardsTable extends AppTable
                     $exemption = array_shift($exemptions);
 
                     if (!empty($exemption) && isset($exemption['type']) && $exemption['type'] > 0) {
-                        $marksBySubject[$student_id][$subjectId][$periodId] = $exemption['type'] == 1 ? 'Unassigned' : 'Exempted';
+                        $marksBySubject[$student_id][$subjectId][$periodId]['mark'] = $exemption['type'] == 1 ? 'Exempted' : 'Unassigned'; // POCOR_9252
+                        $marksBySubject[$student_id][$subjectId][$periodId]['weight'] = -1; // POCOR_9252
                     } elseif (!empty($marks)) {
                         $rawMark = round($marks[0]['marks'], 2);
                         $entity = new \Cake\ORM\Entity($marks[0]);
                         $entity->set('marks', $rawMark);
                         $entity = $AssessmentItemResults::evaluateGradingForMarks($entity);
 
-                        $resultType = $entity->get('assessment_grading_type')->get('result_type') ?? 'MARKS';
+                        //POCOR-9228[START]
+                        //$resultType = $entity->get('assessment_grading_type')->get('result_type') ?? 'MARKS';
+                        $gradingType = $entity->get('assessment_grading_type');
+                        $resultType = $gradingType ? $gradingType->get('result_type') : 'MARKS';
+                        //POCOR-9228[END]
 
                         switch ($resultType) {
                             case 'MARKS':
+                                $marksBySubject[$student_id][$subjectId][$periodId]['weight'] = $assessmentPeriods[$periodId]; // POCOR_9252
+                                $marksBySubject[$student_id][$subjectId][$periodId]['weighted_mark'] = $rawMark * floatval($assessmentPeriods[$periodId]); // POCOR_9252
                                 $formatted = number_format($rawMark, 2);
                                 break;
                             case 'GRADES':
@@ -2085,23 +2343,32 @@ class ReportCardsTable extends AppTable
                                 break;
                         }
 
-                        $marksBySubject[$student_id][$subjectId][$periodId] = $formatted;
+                        $marksBySubject[$student_id][$subjectId][$periodId]['mark'] = $formatted; // POCOR_9252
                     } else {
-                        $marksBySubject[$student_id][$subjectId][$periodId] = null;
+                        $marksBySubject[$student_id][$subjectId][$periodId]['mark'] = null; // POCOR_9252
                     }
                 }
             }
         }
         $entityResults = [];
-
+        $totalResults = [];
         foreach ($marksBySubject as $studentId => $subjectData) {
+            $totalResults[$studentId] = [];
             foreach ($subjectData as $subjectId => $periodData) {
-                foreach ($periodData as $periodId => $formattedMark) {
+                $totalResults[$studentId][$subjectId] = null;
+                $sumweight = 0.0; // POCOR_9252 start
+                $summark = 0.0;
+                $totalmark = "";
+                foreach ($periodData as $periodId => $mark) {
+                    if($mark['weight'] > 0){
+                        $sumweight = $sumweight + $mark['weight'];
+                        $summark = $summark + $mark['weighted_mark'];
+                    }
                     $entityResults[] = new Entity([
                         'student_id' => $studentId,
                         'education_subject_id' => $subjectId,
                         'assessment_period_id' => $periodId,
-                        'marks_formatted' => $formattedMark,
+                        'marks_formatted' => $mark['mark'],
                         'assessment_id' => $extra['assessment_id'],
                         'academic_period_id' => $params['academic_period_id'],
                         'education_grade_id' => $extra['report_card_education_grade_id'],
@@ -2109,15 +2376,23 @@ class ReportCardsTable extends AppTable
                         'institution_classes_id' => $params['institution_class_id'] ?? null, // in case it's optional
                     ], ['source' => 'Assessment.AssessmentItemResults']);
                 }
+                if($sumweight > 0){
+                    $totalmark = $summark / $sumweight;
+                    $totalmark = number_format($totalmark, 2);
+                }
+                $totalResults[$studentId][$subjectId] = $totalmark;
             }
         }
+       // POCOR_9252 end
 
-//        Log::debug(print_r([__FUNCTION__ => $entityResults], true));
+        $extra['total_results'] = $totalResults;
+//        Log::debug(print_r([__FUNCTION__ => $totalResults], true));
+
         return $entityResults;
 
     }
 
-    public function onExcelTemplateInitialiseOutcomeTemplates(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseOutcomeTemplates(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['academic_period_id']) && isset($extra['report_card_education_grade_id']) && isset($extra['report_card_start_date']) && isset($extra['report_card_end_date'])) {
             $OutcomeTemplates = self::getDynamicTableInstance('Outcome.OutcomeTemplates');
@@ -2140,7 +2415,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseOutcomePeriods(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseOutcomePeriods(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['academic_period_id']) && isset($extra['outcome_templates_ids']) && !empty($extra['outcome_templates_ids']) && isset($extra['report_card_start_date']) && isset($extra['report_card_end_date'])) {
             $OutcomePeriods = self::getDynamicTableInstance('Outcome.OutcomePeriods');
@@ -2160,7 +2435,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseOutcomeSubjects(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseOutcomeSubjects(EventInterface $event, array $params, ArrayObject $extra)
     {
 
         if (isset($params['institution_id']) && isset($params['academic_period_id']) && isset($params['education_grade_id']) && isset($params['institution_class_id']) && isset($extra['outcome_periods_ids']) && !empty($extra['outcome_periods_ids'])) {
@@ -2211,7 +2486,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseOutcomeCriterias(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseOutcomeCriterias(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['academic_period_id']) && isset($extra['outcome_templates_ids']) && !empty($extra['outcome_templates_ids'])) {
             $OutcomeCriterias = self::getDynamicTableInstance('Outcome.OutcomeCriterias');
@@ -2238,7 +2513,7 @@ class ReportCardsTable extends AppTable
     }
 
 
-    public function onExcelTemplateInitialiseStudentOutcomeSubjectComments(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseStudentOutcomeSubjectComments(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($extra['outcome_templates_ids']) && !empty($extra['outcome_templates_ids']) && isset($extra['outcome_periods_ids']) && !empty($extra['outcome_periods_ids']) && isset($params['student_id']) && isset($params['institution_id']) && isset($params['academic_period_id'])) {
 
@@ -2256,7 +2531,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseStudentOutcomeResults(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseStudentOutcomeResults(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($extra['outcome_templates_ids']) && !empty($extra['outcome_templates_ids']) && isset($extra['outcome_periods_ids']) && !empty($extra['outcome_periods_ids']) && isset($params['student_id']) && isset($params['institution_id']) && isset($params['academic_period_id'])) {
             $StudentOutcomeResults = self::getDynamicTableInstance('Institution.InstitutionOutcomeResults');
@@ -2275,13 +2550,19 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseGroupAssessmentItemResults(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseGroupAssessmentItemResults(EventInterface $event, array $params, ArrayObject $extra)
     {
-        if (isset($params['institution_class_id']) && isset($extra['assessment_id']) && isset($extra['assessment_period_ids']) && !empty($extra['assessment_period_ids']) && isset($params['institution_id']) && isset($params['student_id']) && isset($extra['report_card_education_grade_id']) && isset($params['academic_period_id'])) {
+        if (isset($params['institution_class_id']) && isset($extra['assessment_id'])
+            && isset($extra['assessment_period_ids'])
+            && !empty($extra['assessment_period_ids']) && isset($params['institution_id']) && isset($params['student_id']) && isset($extra['report_card_education_grade_id']) && isset($params['academic_period_id'])) {
             $AssessmentItemResults = self::getDynamicTableInstance('Assessment.AssessmentItemResults');
             $AssessmentItems = self::getDynamicTableInstance('Assessment.AssessmentItems');
             $query = $AssessmentItemResults->find();
-
+            $periodIds = [0]; // POCOR_9252 start
+            if (!empty($extra['assessment_period_ids'])) {
+                // extract only the IDs (the keys of the id=>weight array)
+                $periodIds = array_keys($extra['assessment_period_ids']);
+            } // POCOR_9252 end
             $selectedColumns = [
                 $AssessmentItemResults->aliasField('education_subject_id'),
                 'marks' => $query->newExpr('SUM(AssessmentItemResults.marks * AssessmentPeriods.weight)'),
@@ -2309,7 +2590,7 @@ class ReportCardsTable extends AppTable
             if (!empty($subjectList)) {
                 $conditions = [
                     $AssessmentItemResults->aliasField('assessment_id') => $extra['assessment_id'],
-                    $AssessmentItemResults->aliasField('assessment_period_id IN ') => $extra['assessment_period_ids'],
+                    $AssessmentItemResults->aliasField('assessment_period_id IN ') => $periodIds, // POCOR_9252
                     $AssessmentItemResults->aliasField('institution_id') => $params['institution_id'],
                     $AssessmentItemResults->aliasField('student_id') => $params['student_id'],
                     $AssessmentItemResults->aliasField('education_grade_id') => $extra['report_card_education_grade_id'],
@@ -2363,7 +2644,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseGroupAssessmentPeriods(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseGroupAssessmentPeriods(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($extra['assessment_id'])) {
             $AssessmentPeriods = self::getDynamicTableInstance('Assessment.AssessmentPeriods');
@@ -2394,9 +2675,18 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseAssessmentTermResults(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseAssessmentTermResults(EventInterface $event, array $params, ArrayObject $extra)
     {
-        if (isset($params['institution_class_id']) && isset($extra['assessment_id']) && isset($extra['assessment_period_ids']) && !empty($extra['assessment_period_ids']) && isset($params['institution_id']) && isset($params['student_id']) && isset($extra['report_card_education_grade_id']) && isset($params['academic_period_id'])) {
+        // POCOR_9252 start
+        if (isset($params['institution_class_id']) && isset($extra['assessment_id'])
+            && isset($extra['assessment_period_ids'])
+            && !empty($extra['assessment_period_ids']) && isset($params['institution_id']) && isset($params['student_id']) && isset($extra['report_card_education_grade_id']) && isset($params['academic_period_id'])) {
+            $periodIds = [0];
+            if (!empty($extra['assessment_period_ids'])) {
+                // extract only the IDs (the keys of the id=>weight array)
+                $periodIds = array_keys($extra['assessment_period_ids']);
+            }
+            // POCOR_9252 end
             $AssessmentItemResults = self::getDynamicTableInstance('Assessment.AssessmentItemResults');
             $AssessmentItems = self::getDynamicTableInstance('Assessment.AssessmentItems');
             $query = $AssessmentItemResults->find();
@@ -2434,7 +2724,7 @@ class ReportCardsTable extends AppTable
             if (!empty($subjectList)) {
                 $conditions = [
                     $AssessmentItemResults->aliasField('assessment_id') => $extra['assessment_id'],
-                    $AssessmentItemResults->aliasField('assessment_period_id IN ') => $extra['assessment_period_ids'],
+                    $AssessmentItemResults->aliasField('assessment_period_id IN ') => $periodIds, // POCOR_9252
                     $AssessmentItemResults->aliasField('institution_id') => $params['institution_id'],
                     $AssessmentItemResults->aliasField('student_id') => $params['student_id'],
                     $AssessmentItemResults->aliasField('education_grade_id') => $extra['report_card_education_grade_id'],
@@ -2492,7 +2782,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseNextClassSubjects(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseNextClassSubjects(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['student_id']) && isset($params['institution_class_id']) && isset($params['institution_id']) && isset($params['academic_period_id']) && isset($extra['report_card_education_grade_id'])) {
 
@@ -2532,7 +2822,7 @@ class ReportCardsTable extends AppTable
     }
 
     //  POCOR-4988
-    public function onExcelTemplateInitialiseStudentNextYearClass(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseStudentNextYearClass(EventInterface $event, array $params, ArrayObject $extra)
     {
 
         $condition = isset($params['student_id'])
@@ -2562,7 +2852,7 @@ class ReportCardsTable extends AppTable
         }
     }
 
-    public function onExcelTemplateInitialiseStudentIdentities(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseStudentIdentities(EventInterface $event, array $params, ArrayObject $extra)
     {
         if (isset($params['student_id'])) {
             $UserIdentities = self::getDynamicTableInstance('user_identities');
@@ -2595,7 +2885,7 @@ class ReportCardsTable extends AppTable
      * @return mixed
      */
 
-     public static function getInstitutionSecurityStaff($institutionId, $staffPosnId)
+    public static function getInstitutionSecurityStaff($institutionId, $staffPosnId)
      {
 
          $Staff = self::getDynamicTableInstance('Institution.Staff');
@@ -2606,10 +2896,12 @@ class ReportCardsTable extends AppTable
          $StaffStatuses = self::getDynamicTableInstance('Staff.StaffStatuses');
          $assignedStatus = $StaffStatuses->getIdByCode('ASSIGNED');
          //POCOR-8798
-         if(!empty($staffPosnId)){
-            $condition = [
-                'InstitutionPositions.staff_position_title_id' => $staffPosnId
-            ];
+        if (!empty($staffPosnId)) {
+            if (is_array($staffPosnId)) {
+                $condition = ['InstitutionPositions.staff_position_title_id IN' => $staffPosnId]; //POCOR-9442
+            } else {
+                $condition = ['InstitutionPositions.staff_position_title_id' => $staffPosnId];
+            }
         } else {
             $condition = [];
         }
@@ -2661,21 +2953,44 @@ class ReportCardsTable extends AppTable
          $entity = $staffQuery
              ->first();
 
-         // POCOR-7033[START]
-         if (!empty($entity)) {
-             if ($entity->user->gender_id == '1') {
-                 $entity->user->gender_id = "Male";
-                 $entity->gender = "Male";
-             } else {
-                 $entity->user->gender_id = "Female";
-                 $entity->gender = "Male";
-             }
-             $username = $entity->user->name;
-             if(empty($username) || $username = ""){
-                 $entity->user->name = $entity->user->first_name . ' ' . $entity->user->last_name;
-             }
-         }
+        //POCOR-9498[START]
+        // POCOR-7033[START]
+        //  if (!empty($entity)) {
+        //      if ($entity->user->gender_id == '1') {
+        //          $entity->user->gender_id = "Male";
+        //          $entity->gender = "Male";
+        //      } else {
+        //          $entity->user->gender_id = "Female";
+        //          $entity->gender = "Male";
+        //      }
+        //      $username = $entity->user->name;
+        //      if(empty($username) || $username = ""){
+        //          $entity->user->name = $entity->user->first_name . ' ' . $entity->user->last_name;
+        //      }
+        //  }
+
+        if (!empty($entity)) {
+            if (!empty($entity->user)) {
+
+                if ($entity->user->gender_id == '1') {
+                    $entity->user->gender_id = "Male";
+                    $entity->gender = "Male";
+                } else {
+                    $entity->user->gender_id = "Female";
+                    $entity->gender = "Female";
+                }
+                $username = $entity->user->name;
+
+                if (empty($username) || $username == "") {
+                    $entity->user->name = trim($entity->user->first_name . ' ' . $entity->user->last_name);
+                }
+
+            } else {
+                // Optional: log
+            }
+        }
          // POCOR-7033[END]
+         //POCOR-9498[END]
          return $entity;
     }
 
@@ -2706,11 +3021,11 @@ class ReportCardsTable extends AppTable
      * Event handler for initializing the Excel template for Institution Students' Report Card and GPA.
      * This method is triggered when the report card template is being prepared with student GPA data for the institution.
      *
-     * @param Event $event The event that triggered the method.
+     * @param EventInterface $event The event that triggered the method.
      * @param array $params Parameters passed to the event.
      * @param ArrayObject $extra Additional data passed to the event.
      */
-    public function onExcelTemplateInitialiseInstitutionStudentsReportCardGpaOld(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseInstitutionStudentsReportCardGpaOld(EventInterface $event, array $params, ArrayObject $extra)
     {
         $student_id = $params['student_id'];
         $institution_id = $params['institution_id'];
@@ -2737,8 +3052,8 @@ class ReportCardsTable extends AppTable
         return $entity;
     }
 
-    public function onExcelTemplateInitialiseInstitutionStudentsReportCardGpa(Event $event, array $params, ArrayObject $extra)
-    { 
+    public function onExcelTemplateInitialiseInstitutionStudentsReportCardGpa(EventInterface $event, array $params, ArrayObject $extra)
+    {
         $student_id = $params['student_id'];
         $institution_id = $params['institution_id'];
         $education_grade_id = $params['education_grade_id'];
@@ -2799,11 +3114,11 @@ class ReportCardsTable extends AppTable
      * Event handler for initializing the Excel template for Institution Student Grade and GPA.
      * This method is triggered when the Excel template is being prepared with student grades and GPA data.
      *
-     * @param Event $event The event that triggered the method.
+     * @param EventInterface $event The event that triggered the method.
      * @param array $params Parameters passed to the event.
      * @param ArrayObject $extra Additional data passed to the event.
      */
-    public function onExcelTemplateInitialiseInstitutionStudentGradeGpaOld(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseInstitutionStudentGradeGpaOld(EventInterface $event, array $params, ArrayObject $extra)
     {
         $entity = null;
         if (!empty($params['student_id']) && !empty($params['institution_id']) && !empty($params['academic_period_id'])) {
@@ -2861,7 +3176,7 @@ class ReportCardsTable extends AppTable
     }
 
     //POCOR-9144 -- function updated for CGPA placeholder issue and GPA values for all terms.
-    public function onExcelTemplateInitialiseInstitutionStudentGradeGpa(Event $event, array $params, ArrayObject $extra)
+    public function onExcelTemplateInitialiseInstitutionStudentGradeGpa(EventInterface $event, array $params, ArrayObject $extra)
     {
         $entity = null;
         if (!empty($params['student_id']) && !empty($params['institution_id']) && !empty($params['academic_period_id'])) {
@@ -2898,9 +3213,7 @@ class ReportCardsTable extends AppTable
             )
             ->leftJoin(
                 [$GradesGpa->getAlias() => $GradesGpa->getTable()],
-                [
-                    $GradesGpa->aliasField('education_grade_id') . ' = ' . $StudentsGpa->aliasField('education_grade_id'),
-                ]
+                $GradesGpa->aliasField('id') . ' = ' . $StudentsGpa->aliasField('education_grades_gpa_id')  //POCOR-9159
             )
             ->leftJoin(
                 ['GradesGpaById' => $GradesGpa->getTable()],
@@ -2909,12 +3222,10 @@ class ReportCardsTable extends AppTable
             ->where([
                 $StudentsGpa->aliasField('student_id') => $params['student_id'],
                 $StudentsGpa->aliasField('institution_id') => $params['institution_id'],
-                // Filter to latest GPA per grade using a correlated subquery
-                sprintf(
-                    '(%s) IN (SELECT MAX(start_date) FROM education_grades_gpa WHERE education_grade_id = %s)',
-                    $GradesGpa->aliasField('start_date'),
-                    $StudentsGpa->aliasField('education_grade_id')
-                )
+            ])
+            ->order([
+                $GradesGpa->aliasField('start_date') => 'ASC', //POCOR-9159
+                'GradesGpaById.name' => 'ASC'
             ])
             ->enableAutoFields(false)
             ->toArray();
@@ -2985,4 +3296,75 @@ class ReportCardsTable extends AppTable
         // Return the table instance
         return $locator->get($tableFullAlias);
     }
+
+    //POCOR-9232 starts
+    public function onExcelTemplateInitialiseClassAndLevelRanking(EventInterface $event, array $params, ArrayObject $extra)
+    {
+
+        if (empty($params['academic_period_id']) && empty($params['report_card_id']) && !empty($params['institution_id'])) {
+            return [];
+        }
+        $report_card_id = $params['report_card_id'];
+        $ReportCards = self::getDynamicTableInstance('ReportCard.ReportCards');
+        $reportCard = $ReportCards->find()->where([ 'id' => $report_card_id ])->first();
+         $education_grade_id = 0;
+        if(!empty($reportCard)){
+            $education_grade_id = $reportCard->education_grade_id;
+        }
+        $studentId = $params['student_id'];
+        $academicPeriodId = $params['academic_period_id'];
+        $institutionId = $params['institution_id'];
+        $connection = ConnectionManager::get('default');
+        $studentsData = $connection->execute("SELECT  academic_periods.name AS 'academic_period',
+            institutions.name AS 'institution_name',
+            institutions.code AS 'institution_code',
+            education_grades.name AS 'education_grade',
+            institution_classes.name AS 'class_name',
+            security_users.openemis_no AS 'student_openemis_no',
+            security_users.first_name AS 'student_first_name',
+            security_users.last_name AS 'student_last_name',
+            institution_subjects.name AS 'institution_subject',
+            CASE
+                WHEN institution_subject_students.total_mark IS NOT NULL THEN institution_subject_students.total_mark
+            ELSE ''
+                END AS 'total_mark',
+            RANK() OVER( PARTITION BY institution_classes.name, institution_subjects.name ORDER BY institution_subject_students.total_mark DESC ) AS 'class_ranking',
+            RANK() OVER( PARTITION BY institutions.name, education_grades.name, institution_subjects.name ORDER BY institution_subject_students.total_mark DESC ) AS 'level_ranking'
+        FROM institution_subject_students
+        INNER JOIN institution_classes ON institution_classes.id = institution_subject_students.institution_class_id
+        INNER JOIN security_users ON security_users.id = institution_subject_students.student_id
+        INNER JOIN institution_subjects ON institution_subjects.id = institution_subject_students.institution_subject_id
+        INNER JOIN institutions ON institutions.id = institution_subject_students.institution_id
+        INNER JOIN education_grades ON education_grades.id = institution_subject_students.education_grade_id
+        INNER JOIN academic_periods ON academic_periods.id = institution_subject_students.academic_period_id
+        WHERE academic_periods.id = " . $academicPeriodId . " AND institutions.id = " . $institutionId . " AND education_grades.id = " . $education_grade_id . "
+        ORDER BY
+            institution_subjects.name,
+            'level_ranking',
+            'class_ranking';")->fetchAll(\PDO::FETCH_ASSOC);
+
+        $entity = $result = [];
+        if (!empty($studentsData)) {
+            foreach ($studentsData as $key => $data) {
+                $result = [
+                    'id' => $key,
+                    'institution_name' => !empty($data['institution_name']) ? $data['institution_name'] : '',
+                    'academic_period' => !empty($data['academic_period']) ? $data['academic_period'] : '',
+                    'institution_code' => !empty($data['institution_code']) ? $data['institution_code'] : '',
+                    'education_grade' => !empty($data['education_grade']) ? $data['education_grade'] : '',
+                    'class_name' => !empty($data['class_name']) ? $data['class_name'] : '',
+                    'student_openemis_no' => !empty($data['student_openemis_no']) ? $data['student_openemis_no'] : '',
+                    'student_first_name' => !empty($data['student_first_name']) ? $data['student_first_name'] : '',
+                    'student_last_name' => !empty($data['student_last_name']) ? $data['student_last_name'] : '',
+                    'institution_subject' => !empty($data['institution_subject']) ? $data['institution_subject'] : '',
+                    'total_mark' => !empty($data['total_mark']) ? $data['total_mark'] : '',
+                    'class_ranking' => !empty($data['class_ranking']) ? $data['class_ranking'] : '',
+                    'level_ranking' => !empty($data['level_ranking']) ? $data['level_ranking'] : ''
+                ];
+                $entity[] = $result;
+            }
+        }
+        return $entity;
+    }
+    //POCOR-9232 ends
 }

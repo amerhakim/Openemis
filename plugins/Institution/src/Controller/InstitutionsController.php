@@ -9,6 +9,7 @@ use Cake\Controller\Exception\SecurityException;
 use Cake\Database\Expression\QueryExpression;
 use Cake\Datasource\ResultSetInterface;
 use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Http\Response;
 use Cake\Http\Session;
 use Cake\I18n\Date;
@@ -23,10 +24,14 @@ use Cake\Utility\Text;
 use ControllerAction\Model\Traits\UtilityTrait;
 use Exception;
 use PHPExcel_IOFactory;
-use Cake\Event\EventInterface;
 use Cake\Auth\DefaultPasswordHasher;
 use PhpOffice\PhpSpreadsheet\IOFactory;
 use Cake\I18n\Time;
+use Cake\Datasource\ConnectionManager;
+use Cake\I18n\FrozenTime;
+use Cake\Datasource\EntityInterface;
+use Cake\Http\Exception\NotFoundException;
+use Cake\Filesystem\File;
 
 //POCOR-5672
 
@@ -128,8 +133,9 @@ class InstitutionsController extends AppController
         'InstitutionExaminationsUndoRegistration',
         'InstitutionExaminationStudents',
 
-        // positions
+        // appointments
         'InstitutionPositions',
+        'InstitutionDepartments',
 
         // finance
         'InstitutionBankAccounts',
@@ -185,7 +191,7 @@ class InstitutionsController extends AppController
 
         parent::initialize();
         $this->loadComponent('Cookie'); //POCOR-8551
-        $data = $this->loadModel('Calendars');
+        $data = $this->Calendars = $this->fetchTable('Calendars');
         // $this->viewBuilder()->setHelpers(['HtmlField']);
 
         // $this->ControllerAction->model('Institution.Institutions', [], ['deleteStrategy' => 'restrict']);
@@ -244,7 +250,7 @@ class InstitutionsController extends AppController
 
 
         $this->attachAngularModulesForDirectory();
-        $this->loadModel('Institution.StaffBodyMasses');
+        $this->StaffBodyMasses = $this->fetchTable('Institution.StaffBodyMasses');
 // POCOR-5672: Removing CSRF token mismatch condition for specific actions in the save APIs
         $csrfExemptActions = [
             'saveStudentData',
@@ -282,6 +288,18 @@ class InstitutionsController extends AppController
                             'kd-angular-multi-select',
                             'institutionadd.associations.ctrl',
                             'institutionadd.associations.svc'
+                        ]);
+                    }
+                }
+                break;
+            case 'Departments':
+                if (isset($this->request->getParam('pass')[0])) {
+                    if ($this->request->getParam('pass')[0] == 'edit') {
+                        $this->Angular->addModules([
+                            'alert.svc',
+                            'kd-angular-multi-select',
+                            'institution.departments.ctrl',
+                            'institution.departments.svc'
                         ]);
                     }
                 }
@@ -507,6 +525,61 @@ class InstitutionsController extends AppController
     public function Positions()
     {
         $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'Institution.InstitutionPositions']);
+    }
+
+    public function Departments($subaction = 'index', $encodedParams = null)
+    {
+        if ($subaction == 'edit') {
+            $params = $this->ControllerAction->paramsDecode($encodedParams);
+            $institutionId = $this->getInstitutionID(__FUNCTION__ . ':' . __LINE__);
+            $departmentId = $params['id'];
+
+            $viewUrl = $this->ControllerAction->url('view');
+            $viewUrl['action'] = 'Departments';
+            $viewUrl['0'] = 'view';
+            $viewUrl['1'] = $encodedParams;
+
+            $institutionParamsEncode = $this->ControllerAction->paramsEncode([
+                'id' => $institutionId,
+                'institution_id' => $institutionId,
+            ]);
+            $indexUrl = [
+                'plugin' => 'Institution',
+                'controller' => 'Institutions',
+                'action' => 'Departments',
+                '0' => 'index',
+                '1' => $institutionParamsEncode
+            ];
+
+            $alertUrl = [
+                'plugin' => 'Configuration',
+                'controller' => 'Configurations',
+                'action' => 'setAlert',
+                'institutionId' => $this->ControllerAction->paramsEncode(['id' => $institutionId])
+            ];
+
+            $this->set('alertUrl', $alertUrl);
+            $this->set('viewUrl', $viewUrl);
+            $this->set('indexUrl', $indexUrl);
+            $this->set('institutionId', $institutionId);
+
+            // Start POCOR-7466
+            $activeInstitution = $this->Institutions->get($institutionId);
+            $institutionName = $activeInstitution->name;
+            $this->Navigation->addCrumb(__('Departments'),
+                ['plugin' => 'Institution',
+                    'controller' => 'Institutions',
+                    'action' => 'Departments',
+                    '0' => 'index',
+                    '1' => $institutionParamsEncode]);
+            $header = __($institutionName);
+            $this->set('contentHeader', $header . ' - ' . __('Departments'));
+            // END POCOR-7466
+
+            $this->render('institution_departments_edit');
+        } else {
+            $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'Institution.InstitutionDepartments']);
+        }
     }
 
     public function StaffDuties()
@@ -842,7 +915,7 @@ class InstitutionsController extends AppController
     /**
      * common function to get institution id
      * @return string|null
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public
     function getInstitutionID($debugString = "")
@@ -857,11 +930,29 @@ class InstitutionsController extends AppController
         if (!$institution_id) {
             $session = $this->request->getSession();
             $institution_id = $session->read('Institution.Institutions.id');
-            if (!$institution_id) {
-                if ($debugString != "") {
-                    die($debugString . 'For Developer: You should put institution_id into query string first');
+        }
+        // StaffBehaviours view: if still missing, decode pass[1] or load behaviour by id so view does not redirect to Dashboard
+        if (!$institution_id && $this->request->getParam('action') == 'StaffBehaviours') {
+            $pass = $this->request->getParam('pass');
+            if (!empty($pass[1])) {
+                try {
+                    $decoded = $this->paramsDecode($pass[1]);
+                    if (!empty($decoded['institution_id'])) {
+                        $institution_id = $decoded['institution_id'];
+                    } elseif (!empty($decoded['id'])) {
+                        $StaffBehaviours = TableRegistry::getTableLocator()->get('Institution.StaffBehaviours');
+                        $behaviour = $StaffBehaviours->get($decoded['id'], ['fields' => ['id', 'institution_id']]);
+                        if ($behaviour && !empty($behaviour->institution_id)) {
+                            $institution_id = $behaviour->institution_id;
+                        }
+                    }
+                } catch (\Exception $e) {
+                    // ignore
                 }
             }
+        }
+        if (!$institution_id && $debugString != "") {
+            die($debugString . 'For Developer: You should put institution_id into query string first');
         }
         return $institution_id;
     }
@@ -991,20 +1082,10 @@ class InstitutionsController extends AppController
         $academicPeriodId = $this->request->getQuery('academic_period_id');
         $reportCardId = $this->request->getQuery('report_card_id');
 
-        if (!empty($classId) && $classId == 'all') {
-            return  $this->redirect([
-                'action' => 'ReportCardStatusProgress',
-                '0' => 'index',
-                '1' => $encodedQueryString,
-                '?' => [ //POCOR-8773
-                    'class_id' => $classId,
-                    'academic_period_id' => $academicPeriodId,
-                    'report_card_id' => $reportCardId
-                ]
-            ]);
-        } else {
-            $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'Institution.ReportCardStatuses']);
-        }
+        // POCOR-6822: Stay on Report Card Statuses for "All Classes" so all roles (not only super admin)
+        // see the list; ReportCardStatusesTable uses institution_class_id IN (class ids) when class_id=all.
+        // Previously redirecting to ReportCardStatusProgress caused redirect to Dashboard for non-super-admin.
+        $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'Institution.ReportCardStatuses']);
     }//POCOR-6822 Ends
 
     public function ReportCardStatusProgress()
@@ -1353,6 +1434,12 @@ class InstitutionsController extends AppController
                 $this->Navigation->removeCrumb(Inflector::humanize(Inflector::underscore($model->getAlias())));
                 $this->Navigation->addCrumb(__('Needs'));
                 $this->set('contentHeader', $header);
+            }  else if ($this->request->getParam('action') == 'InfrastructureAttachments') {
+                //$institutionName = $session->read('Institution.Institutions.name');
+                $header = $institutionName . ' - ' . __('Attachments');
+                $this->Navigation->removeCrumb(Inflector::humanize(Inflector::underscore($model->getAlias())));
+                $this->Navigation->addCrumb(__('Attachments'));
+                $this->set('contentHeader', $header);
             }
 
             // POCOR-6150 end
@@ -1373,8 +1460,22 @@ class InstitutionsController extends AppController
     public function ScheduleTimetable($action = 'view')
     {
         $url = $_SERVER['REQUEST_URI'];
-        $startPos = strpos($url, '/Institution/Institutions/ScheduleTimetable/view/') + strlen('/Institution/Institutions/ScheduleTimetable/view/');
-        $encodedPart = substr($url, $startPos);
+        /*$startPos = strpos($url, '/Institution/Institutions/ScheduleTimetable/view/') + strlen('/Institution/Institutions/ScheduleTimetable/view/');
+        $encodedPart = substr($url, $startPos);*/
+        //POCOR-9483 start
+        $viewNeedle = '/Institution/Institutions/ScheduleTimetable/view/';
+        $startPos = strpos($url, $viewNeedle);
+        if ($startPos !== false) {
+            $encodedPart = substr($url, $startPos + strlen($viewNeedle));
+        } else {
+            $editNeedle = '/Institution/Institutions/ScheduleTimetable/edit/';
+            $startPos = strpos($url, $editNeedle);
+            if ($startPos !== false) {
+                $encodedPart = substr($url, $startPos + strlen($editNeedle));
+            } else {
+                $encodedPart = $url;
+            }
+        }//POCOR-9483 end
 
         $timetableId = $this->getQueryString('timetable_id');
         $params = $this->getQueryString();
@@ -1410,7 +1511,7 @@ class InstitutionsController extends AppController
 
         $user = $this->getRequest()->getSession()->read('sbn');
         $pass = $this->getRequest()->getSession()->read('nbn');
-        // $pass = $this->paramsEncode($pass);
+        $pass = $this->paramsEncode([$pass]);
         $institutionName = $this->Institutions->get($institutionId)->name;
 
         $this->set('encodedPart', $encodedPart);
@@ -1422,6 +1523,9 @@ class InstitutionsController extends AppController
         $this->set('user', $user);
         $this->set('pass', $pass);
         $this->set('ngController', 'TimetableCtrl as $ctrl');
+        //POCOR-9589: inject baseCoreUrl so Angular SPA resolves api/v4/ correctly on any deployment path
+        $baseCoreUrl = $this->getRequest()->getSession()->read('System.baseCoreUrl');
+        $this->set('baseCoreUrl', $baseCoreUrl);
         $this->render('timetable');
     }
 
@@ -1530,13 +1634,14 @@ class InstitutionsController extends AppController
             //POCOR-8148:End
 
             // issue
+            //POCOR-9615: Fixed URL - removed redundant second encoding
             $excelUrl = [
                 'plugin' => 'Institution',
                 'controller' => 'Institutions',
                 'action' => 'StudentAttendances',
-                'institutionId' => $this->ControllerAction->paramsEncode(['id' => $institutionId]),
-                'excel',
-                $this->ControllerAction->paramsEncode(['institution_id' => $institutionId])
+                0 => 'excel',
+                1 => $this->ControllerAction->paramsEncode(['id' => $institutionId,'institution_id' => $institutionId]), //POCOR-8886
+
             ];
 
             $importUrl = [
@@ -1657,6 +1762,9 @@ class InstitutionsController extends AppController
             $this->set('user', $user);
             $this->set('pass', $pass);
             $this->set('ngController', 'InstitutionStudentMealsCtrl as $ctrl');
+            //POCOR-9633: inject baseCoreUrl so Angular api.service.ts resolves api/v4/ and api/v5/ correctly
+            $baseCoreUrl = $this->getRequest()->getSession()->read('System.baseCoreUrl');
+            $this->set('baseCoreUrl', $baseCoreUrl);
         }
 
     }
@@ -1715,6 +1823,99 @@ class InstitutionsController extends AppController
         } else {
             $_edit = false;
         }
+        //POCOR-9487[START]
+        $securityFunctions = TableRegistry::getTableLocator()->get('Security.SecurityFunctions');
+        $securityFunctionsData = $securityFunctions
+            ->find()
+            ->select([
+                'SecurityFunctions.id'
+            ])
+            ->where([
+                'SecurityFunctions.name' => 'Assessments',
+                'SecurityFunctions.controller' => 'Institutions',
+                'SecurityFunctions.module' => 'Institutions',
+                'SecurityFunctions.category' => 'Students'
+            ])
+            ->first();
+        //POCOR-9491
+        $permission_id = $_SESSION['Permissions']['Institutions']['Institutions']['index'];
+        if(!empty($permission_id)){
+            $securityRoleFunctions =  TableRegistry::getTableLocator()->get('Security.SecurityRoleFunctions');
+
+            $securityRoleFunctionsData = $securityRoleFunctions
+            ->find('all')
+            ->where([
+                'SecurityRoleFunctions.security_function_id' => $securityFunctionsData->id,
+                'SecurityRoleFunctions.security_role_id IN ' => $permission_id,
+            ])
+            ->toArray();
+
+        $roleIds = array_map(function($entity) {
+                  return $entity->security_role_id;
+                  }, $securityRoleFunctionsData);
+        if(!empty($roleIds)){
+            $SecurityRoleTable = TableRegistry::get('Security.SecurityRoles');
+            $SecurityRoleTableData = $SecurityRoleTable
+            ->find('all')
+            ->where([
+                $SecurityRoleTable->aliasField('id IN ') => $roleIds
+            ])
+            ->toArray();
+        }
+        $hasPrincipal = 0;
+        $isEditable = 0;
+
+        foreach ($SecurityRoleTableData as $role) {
+            if ($role->code === 'PRINCIPAL') {
+                $hasPrincipal = 1;
+                $securityRoleFunctionsData1 = $securityRoleFunctions
+                ->find()
+                ->where([
+                'SecurityRoleFunctions.security_function_id' => $securityFunctionsData->id,
+                'SecurityRoleFunctions.security_role_id' => $role->id,
+                ])
+                ->first();
+                if($securityRoleFunctionsData1->_edit == 1){
+                    $isEditable = 1;
+                }
+            }
+        }
+        if($hasPrincipal == 1 &&  $isEditable == 1){
+            $_edit = true;
+        }
+        }
+        //POCOR-9491
+
+        //POCOR-9487
+        // $permission_id = $_SESSION['Permissions']['Institutions']['Institutions']['edit'];
+        // if(!empty($permission_id)){
+        //     $securityRoleFunctions =  TableRegistry::getTableLocator()->get('Security.SecurityRoleFunctions');
+
+        //     $securityRoleFunctionsData = $securityRoleFunctions
+        //     ->find()
+        //     ->where([
+        //         'SecurityRoleFunctions.security_function_id' => $securityFunctionsData->id,
+        //         'SecurityRoleFunctions.security_role_id IN ' => $permission_id,
+        //     ])
+        //     ->first();
+        //     }
+        // if(!empty($securityRoleFunctionsData)){
+        //     $SecurityRoleTable = TableRegistry::get('Security.SecurityRoles');
+        //     $SecurityRoleTableData = $SecurityRoleTable
+        //     ->find()
+        //     ->where([
+        //         $SecurityRoleTable->aliasField('id') => $securityRoleFunctionsData->security_role_id
+        //     ])
+        //     ->first();
+        // }
+        // if ($SecurityRoleTableData->code == 'PRINCIPAL') {
+        //     if($securityRoleFunctionsData->_edit == 1){
+        //         $_edit = true;
+        //     }
+        // }
+        //POCOR-9487['End']
+
+
         // end POCOR-3983
         $queryString = $this->request->getQuery('queryString');
         $this->set('_edit', $_edit);
@@ -1840,7 +2041,16 @@ class InstitutionsController extends AppController
 
             // View-related settings
             $this->set('ngController', 'AssessmentItemExemptionsCtrl as AssessmentItemExemptionsController');
-            $backUrl = $this->referer();
+            // POCOR-9248 start
+            $encodedQueryString = $this->ControllerAction->paramsEncode($queryString);
+            $backUrl = [
+                'plugin' => 'Institution',
+                'controller' => 'Institutions',
+                'action' => 'Results',
+                '1' => $encodedQueryString,
+                '?' => ['queryString' => $encodedQueryString]
+            ];
+            // POCOR-9248 end
             $this->set('backUrl', $backUrl);
             $alertUrl = [
                 'plugin' => 'Configuration',
@@ -2244,71 +2454,152 @@ class InstitutionsController extends AppController
                 'action' => 'setAlert',
                 'institutionId' => $this->ControllerAction->paramsEncode(['id' => $institutionId])
             ];
+            //POCOR-9526 start
+            $LabelTable = TableRegistry::get('Labels');
+            $secondarystaff = $LabelTable->find()->where(['module_name' => 'Institutions -> Classes', 'field' => 'secondary_staff_id'])->first();
+            if (!empty($secondarystaff)) {
+                $secondarystaffName = !empty($secondarystaff->name)
+                    ? (string)$secondarystaff->name
+                    : (string)$secondarystaff->field_name;
+            } else {
+                $secondarystaffName = 'Secondary Teacher';
+            }
+
+            $homeRoomTeacher = $LabelTable->find()->where(['module_name' => 'Institutions -> Classes', 'field' => 'staff_id'])->first();
+            if (!empty($homeRoomTeacher)) {
+                if (!empty($homeRoomTeacher->code) && !empty($homeRoomTeacher->name)) {
+                    $homeRoomTeacherName = $homeRoomTeacher->code . ' ' . $homeRoomTeacher->name;
+                } elseif (!empty($homeRoomTeacher->name)) {
+                    $homeRoomTeacherName = $homeRoomTeacher->name;
+                } else {
+                    $homeRoomTeacherName = $homeRoomTeacher->field_name;
+                }
+            } else {
+                $homeRoomTeacherName = 'Home Room Teacher';
+            }
+            //POCOR-9526 end
             $this->set('alertUrl', $alertUrl);
             $this->set('viewUrl', $viewUrl);
             $this->set('indexUrl', $indexUrl);
             $this->set('classId', $classId['id']);
             $this->set('institutionId', $institutionId);
+            $this->set('secondarystaffName', $secondarystaffName); //POCOR-9526
+            $this->set('homeRoomTeacherName', $homeRoomTeacherName); // POCOR-9526
             $this->render('institution_classes_edit');
         } else {
             $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'Institution.InstitutionClasses']);
         }
     }
 
-    public function Subjects($subaction = 'index', $institutionSubjectId = null)
+    // POCOR-9243 start
+    public function Subjects($subaction = 'index', $encodedId = null)
     {
-        if ($subaction == 'edit') {
-            $session = $this->request->getSession();
-            $institutionSubjectId = $this->ControllerAction->paramsDecode($institutionSubjectId);
-            $institutionId = $this->getInstitutionID(__FUNCTION__ . ':' . __LINE__);
-            if (!$this->AccessControl->isAdmin() && $institutionId) {
-                $userId = $this->Auth->user('id');
-                $roles = TableRegistry::getTableLocator()->get('Institution.Institutions')->getInstitutionRoles($userId, $institutionId);
-                $AccessControl = $this->AccessControl;
-                $action = 'edit';
-                if (!$AccessControl->check(['Institutions', 'AllSubjects', $action], $roles)) {
-                    if ($AccessControl->check(['Institutions', 'Subjects', $action], $roles)) {
-                        $InstitutionSubjects = TableRegistry::getTableLocator()->get('Institution.InstitutionSubjects');
-                        $subjectRecord = $InstitutionSubjects->get($institutionSubjectId, ['contain' => ['Teachers']])->toArray();
-                        if (in_array($userId, array_column($subjectRecord['teachers']), 'id')) {
-                            $url = ['plugin' => $this->getPlugin(), 'controller' => $this->getName(), 'institutionId' => $this->ControllerAction->paramsEncode(['id' => $institutionId]), 'action' => 'index'];
-                            return $this->redirect($url);
-                        }
-                    } else {
-                        $url = ['plugin' => $this->getPlugin(), 'controller' => $this->getName(), 'institutionId' => $this->ControllerAction->paramsEncode(['id' => $institutionId]), 'action' => 'index'];
-                        return $this->redirect($url);
-                    }
-                }
-            }
-            $viewUrl = $this->ControllerAction->url('view');
-            $viewUrl['action'] = 'Subjects';
-            $viewUrl[0] = 'view';
-            //$viewUrl[1] = $this->ControllerAction->paramsEncode(['id' => $institutionSubjectId, 'institution_id' => $institutionId]);
-            $viewUrl[1] = $this->ControllerAction->paramsEncode(['id' => $institutionSubjectId['institution_subject_id'], 'institution_id' => $institutionId, 'institution_subject_id' => $institutionSubjectId['institution_subject_id']]);//POCOR-8324
-            $indexUrl = [
-                'plugin' => 'Institution',
-                'controller' => 'Institutions',
-                'action' => 'Subjects',
-                'index',//POCOR-8324
-                //'institutionId' => $this->ControllerAction->paramsEncode(['id' => $institutionId])
-                $this->ControllerAction->paramsEncode(['id' => $institutionId, 'institution_id' => $institutionId])//POCOR-8324
-            ];
-            $alertUrl = [
-                'plugin' => 'Configuration',
-                'controller' => 'Configurations',
-                'action' => 'setAlert',
-                'institutionId' => $this->ControllerAction->paramsEncode(['id' => $institutionId])
-            ];
-            $this->set('alertUrl', $alertUrl);
-            $this->set('viewUrl', $viewUrl);
-            $this->set('indexUrl', $indexUrl);
-            $this->set('institutionSubjectId', $institutionSubjectId['id']);
-            $this->set('institutionId', $institutionId);
-            $this->render('institution_subjects_edit');
-        } else {
-            $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'Institution.InstitutionSubjects']);
+        // ─── INDEX CASE ─────────────────────────────────────────────────────────
+        if ($subaction !== 'edit') {
+            $this->ControllerAction->process([
+                'alias'     => __FUNCTION__,
+                'className' => 'Institution.InstitutionSubjects',
+            ]);
+            return;
         }
+
+        // ─── EDIT CASE ──────────────────────────────────────────────────────────
+
+        // 1) Decode the incoming subject ID
+        $decoded = $this->ControllerAction->paramsDecode($encodedId);
+        $subjectId = is_array($decoded) && isset($decoded['id'])
+            ? (int)$decoded['id']
+            : (int)$decoded;
+
+        // 2) Determine current institution
+        $institutionId = $this->getInstitutionID(__FUNCTION__ . ':' . __LINE__);
+// URL for “Back to Subjects” in InstitutionsController
+        $indexUrl = [
+            'plugin'     => 'Institution',
+            'controller' => 'Institutions',
+            'action'     => 'Subjects',
+            0 => 'index',
+            1            => $this->ControllerAction->paramsEncode([
+                'id'             => $institutionId,
+                'institution_id'=> $institutionId,
+            ]),
+        ];
+        // 3) Authorization checks
+        $isAdmin = $this->AccessControl->isAdmin();
+        $userId  = $this->Auth->user('id');
+        $roles   = TableRegistry::getTableLocator()
+            ->get('Institution.Institutions')
+            ->getInstitutionRoles($userId, $institutionId);
+
+        $canEditAll   = $this->AccessControl->check(
+            ['Institutions', 'AllSubjects', 'edit'],
+            $roles
+        );
+        $canEditOwn   = $this->AccessControl->check(
+            ['Institutions', 'Subjects', 'edit'],
+            $roles
+        );
+
+        // If not admin or “edit all,” enforce finer-grained rules
+        if (! $isAdmin && $institutionId && ! $canEditAll) {
+            if ($canEditOwn) {
+                // Teacher can only edit if assigned to this subject
+                $subject = TableRegistry::getTableLocator()
+                    ->get('Institution.InstitutionSubjects')
+                    ->get($subjectId, ['contain' => ['Teachers']]);
+
+                $teacherIds = array_column($subject->teachers, 'id');
+
+                if (!in_array($userId, $teacherIds, true)) {
+                    // redirect back to subject list
+                    return $this->redirect($indexUrl);
+                }
+            } else {
+                // No edit permission at all: go back to institution’s Subjects list
+                return $this->redirect($indexUrl);
+            }
+        }
+
+        // ─── PREPARE VIEW VARIABLES ─────────────────────────────────────────────
+
+        // URL for “View” button
+        $viewUrl = [
+            'plugin'     => 'Institution',
+            'controller' => 'Institutions',
+            'action'     => 'Subjects',
+            0            => 'view',
+            1            => $this->ControllerAction->paramsEncode([
+                'id'                     => $subjectId,
+                'institution_id'         => $institutionId,
+                'institution_subject_id' => $subjectId,
+            ]),
+        ];
+
+        // URL for setting alerts
+        $alertUrl = [
+            'plugin'       => 'Configuration',
+            'controller'   => 'Configurations',
+            'action'       => 'setAlert',
+            0            => $this->ControllerAction->paramsEncode([
+                'id'             => $institutionId,
+                'institution_id'=> $institutionId,
+            ]),
+        ];
+
+        // Pass data to the view
+        $this->set(compact(
+            'viewUrl',
+            'indexUrl',
+            'alertUrl',
+            'subjectId',
+            'institutionId'
+        ));
+
+        // 4) Render the edit template
+        $this->render('institution_subjects_edit');
     }
+    // POCOR-9243 end
+
 
     public function Students($pass = 'index')
     {
@@ -2576,7 +2867,7 @@ class InstitutionsController extends AppController
 
     /**
      * common function to get _edit access control and set it for js
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private
     function setInstitutionStaffAttendancesEdit()
@@ -2797,7 +3088,7 @@ class InstitutionsController extends AppController
         return $events;
     }
 
-    public function isActionIgnored(Event $event, $action)
+    public function isActionIgnored(EventInterface $event, $action)
     {
         $pass = $this->request->getParam('pass');
         if (isset($pass[0]) && $pass[0] == 'downloadFile') {
@@ -2969,6 +3260,31 @@ class InstitutionsController extends AppController
                     '0' => 'view',
                     '1' => $encodedQueryString]);
         }//POCOR-8333 ends
+        // if ($action == 'StaffHistories') {
+        //     $queryString = $this->getQueryString();
+        //     $staffId = $queryString['security_user_id'] ?? $queryString['student_id'];
+        //     $Students = TableRegistry::getTableLocator()->get('Security.Users');
+        //     $activeStaff = $Students->get($staffId);
+        //     $staffName = $activeStaff->name;
+        //     $queryString = $this->getQueryString();
+        //     $encodedQueryString = $this->ControllerAction->paramsEncode($queryString);
+        //     $this->Navigation->addCrumb('Students',
+        //         ['plugin' => $this->getPlugin(),
+        //             'controller' => 'Institutions',
+        //             'action' => 'Staff',
+        //             '0' => 'index',
+        //             '1' => $encodedQueryString]);
+
+        //     $queryString['id'] = $staffId;
+        //     $queryString['security_user_id'] = $staffId;
+        //     $encodedQueryString = $this->ControllerAction->paramsEncode($queryString);
+        //     $this->Navigation->addCrumb($staffName,
+        //         ['plugin' => $this->getPlugin(),
+        //             'controller' => 'Institutions',
+        //             'action' => 'StaffUser',
+        //             '0' => 'view',
+        //             '1' => $encodedQueryString]);
+        // }
         $this->set('contentHeader', $header);
     }
 
@@ -3002,6 +3318,7 @@ class InstitutionsController extends AppController
             'classCustomFields', //POCOR-8538,
             'ImportInstitutions', // POCOR-8683
             'importInstitutions', // POCOR-8683
+
             'checkConfigurationForExternalSearch',
             'studentCustomFields',
             'staffCustomFields'
@@ -3010,7 +3327,8 @@ class InstitutionsController extends AppController
         $furtherActions = [
             'removeReport',
             'downloadFailed',
-            'downloadPassed'
+            'downloadPassed',
+            'template', //POCOR-9584: template is a file-download action; skip institution ID check (same as downloadFailed/downloadPassed)
         ];
 
         if (in_array($action, $primaryActions) || in_array($furtherAction, $furtherActions)) {
@@ -3041,6 +3359,13 @@ class InstitutionsController extends AppController
         if (($furtherAction == 'view'
                 || $furtherAction == 'edit' || $furtherAction =='remove')
             && $action == 'Institutions'
+            && $plugin == 'Institution'
+            && $controller == 'Institutions') {
+            return true;
+        }
+        // StaffBehaviours view/edit: skip role-based SecurityAuthorize here; checkInstitutionAccess in beforeFilter will enforce institution access (avoids redirect to Dashboard when roles are null or view link came from Staff plugin)
+        if (($furtherAction == 'view' || $furtherAction == 'edit')
+            && $action == 'StaffBehaviours'
             && $plugin == 'Institution'
             && $controller == 'Institutions') {
             return true;
@@ -3104,6 +3429,43 @@ class InstitutionsController extends AppController
             if (!array_key_exists($id, $institutionIds)) {
 
                 $this->Alert->error('security.noAccess');
+                // If user came from Staff Behaviours view, send back to Staff Behaviours index instead of Institution index (which redirects to Dashboard)
+                $action = $this->request->getParam('action');
+                $pass = $this->request->getParam('pass');
+                if ($action == 'StaffBehaviours' && !empty($pass[1])) {
+                    try {
+                        $decoded = $this->paramsDecode($pass[1]);
+                        $institutionId = $decoded['institution_id'] ?? $id;
+                        $staffId = $decoded['staff_id'] ?? null;
+                        if (empty($staffId) && !empty($decoded['id'])) {
+                            $StaffBehaviours = TableRegistry::getTableLocator()->get('Institution.StaffBehaviours');
+                            $behaviour = $StaffBehaviours->get($decoded['id'], ['fields' => ['staff_id']]);
+                            if ($behaviour) {
+                                $staffId = $behaviour->staff_id;
+                            }
+                        }
+                        if ($institutionId || $staffId) {
+                            $params = array_filter([
+                                'institution_id' => $institutionId,
+                                'staff_id' => $staffId,
+                                'user_id' => $decoded['user_id'] ?? $staffId,
+                            ]);
+                            if (!empty($params)) {
+                                $url = [
+                                    'plugin' => 'Staff',
+                                    'controller' => 'Staff',
+                                    'action' => 'Behaviours',
+                                    '0' => 'index',
+                                    '1' => $this->ControllerAction->paramsEncode($params),
+                                ];
+                                $event->stopPropagation();
+                                return $this->redirect($url);
+                            }
+                        }
+                    } catch (\Exception $e) {
+                        // fall through to default redirect
+                    }
+                }
                 $url = ['plugin' => $this->getPlugin(), 'controller' => $this->getName(), 'action' => 'index'];
                 $event->stopPropagation();
 
@@ -3159,7 +3521,7 @@ class InstitutionsController extends AppController
     }
 
     public
-    function onInitialize(Event $event, Table $model, ArrayObject $extra)
+    function onInitialize(EventInterface $event, Table $model, ArrayObject $extra)
     {
         $isInstitutionIndex = $this->isInstitutionIDSkipped();
         $alias = $model->getAlias();
@@ -3538,13 +3900,13 @@ class InstitutionsController extends AppController
     }
 
     public
-    function beforeQuery(Event $event, Table $model, Query $query, ArrayObject $extra)
+    function beforeQuery(EventInterface $event, Table $model, Query $query, ArrayObject $extra)
     {
         $this->beforePaginate($event, $model, $query, $extra);
     }
 
     public
-    function beforePaginate(Event $event, Table $model, Query $query, ArrayObject $options)
+    function beforePaginate(EventInterface $event, Table $model, Query $query, ArrayObject $options)
     {
 
         if (!$this->request->is('ajax')) {
@@ -5329,7 +5691,7 @@ class InstitutionsController extends AppController
      * Retrieves the education grades for a given academic period and institution.
      *
      * @throws \Exception If an error occurs during the query.
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public function getEducationGrade()
     {
@@ -5447,7 +5809,7 @@ class InstitutionsController extends AppController
      *
      * @return array The request data
      * @throws \Exception If there is an error in decoding the request data
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function getRequestData(): array
     {
@@ -5463,7 +5825,7 @@ class InstitutionsController extends AppController
      *
      * @param string $tableName . POCOR-8231
      * @return \Cake\ORM\Table
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private static function getDynamicTableInstance(string $tableName): Table
     {
@@ -5518,7 +5880,7 @@ class InstitutionsController extends AppController
      * @param array $data The response data
      * @param int $statusCode The HTTP status code (default is 200)
      * @return \Cake\Http\Response The JSON response
-     * @author Khindol Madraimov
+     *
      */
     private function sendJsonResponse(array $data, int $statusCode = 200): Response
     {
@@ -5735,7 +6097,7 @@ class InstitutionsController extends AppController
      *
 
      * @throws \Exception If there is an error in decoding the request data
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public function getPositions()
     {
@@ -6100,7 +6462,7 @@ class InstitutionsController extends AppController
      * @param string $key The key to look for
      * @param mixed $default The default value if the key is not found
      * @return mixed The value from the request data or the default value
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function getValue(array $requestData, string $key, $default = null)
     {
@@ -6548,7 +6910,7 @@ class InstitutionsController extends AppController
      * Saves student data. POCOR-8231
      *
      * @return \Cake\Http\Response|null
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public function saveDirectoryData()
     {
@@ -6582,11 +6944,10 @@ class InstitutionsController extends AppController
      * Saves student data. POCOR-8231
      *
      * @return \Cake\Http\Response|null
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public function saveStudentData()
     {
-
         if($this->savingStudentData > 0) {
             self::debug('>0');
             return;
@@ -6608,7 +6969,7 @@ class InstitutionsController extends AppController
             return $this->sendJsonResponse(['message' => 'success', 'id' => $userRecordId], 200);
         }
         $securityUserResult = $this->saveSecurityUser($studentData);
-        if ($securityUserResult instanceof \Cake\ORM\Entity) { // POCOR-9011
+        if ($securityUserResult instanceof \Cake\ORM\Entity || $securityUserResult instanceof EntityInterface) { // POCOR-9011
             $userRecordId = $securityUserResult->id;
             $this->handleNationalities($requestData, $userRecordId, $userId);
             $this->handleIdentities($requestData, $userRecordId, $userId);
@@ -6617,14 +6978,13 @@ class InstitutionsController extends AppController
             //if ($requestData['student_admission_status_value'] == 0 || strtolower($requestData['student_admission_status']) == "enrolled") {//POCOR-8434
             $saved_student = $this->handleStudentInstitutionData($requestData, $userRecordId, $userId) ?? $securityUserResult; // POCOR-8776
             //}//POCOR-8434
-            $this->triggerWebhooks($userRecordId, $requestData);
-//            Log::debug(print_r($studentData,true));
+            //            Log::debug(print_r($studentData,true));
             return $this->sendJsonResponse(['message' => 'success', 'id' => $userRecordId, 'saved_student' => $saved_student], 200);
         } elseif ($securityUserResult instanceof Response) { // POCOR-9011
             return $securityUserResult;
         } else {
 //            Log::debug(print_r($studentData,true));
-            return $this->sendJsonResponse(['message' => 'Failed to save user'], 500);
+            return $this->sendJsonResponse(['message' => 'Failed to save user ' . json_encode(print_r($securityUserResult,true)) ], 500);
         }
     }
 
@@ -6633,7 +6993,7 @@ class InstitutionsController extends AppController
      *
      * @return \Cake\Http\Response|null
      * @throws Exception
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public function saveStaffData()
     {
@@ -6665,7 +7025,6 @@ class InstitutionsController extends AppController
             $this->handleCustomFields('staff', $requestData, $userRecordId, $userId);
             $staff = $this->handleStaffInstitutionData($requestData, $userRecordId, $userId) ?? $securityUserResult; // POCOR-8776
             $this->handleShifts($requestData, $userRecordId);
-            $this->triggerWebhooks($userRecordId, $requestData);
 //            Log::debug(print_r($staff,true)); // POCOR-8532
 //            Log::debug(print_r($staffData,true)); // POCOR-8532
             return $this->sendJsonResponse(['message' => 'success', 'staff' => $staff->toArray()], 200);
@@ -6685,7 +7044,7 @@ class InstitutionsController extends AppController
      * @param $is_staff
      * @param $is_guardian
      * @return array
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function extractSecurityUserData($requestData, $userId, $is_student = false, $is_staff = false, $is_guardian = false)
     {
@@ -6729,41 +7088,94 @@ class InstitutionsController extends AppController
      * Saves a security user. POCOR-8231
      *
      * @param array $userData
-     * @return \Cake\Datasource\EntityInterface|false
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
-    private function saveSecurityUser($userData)
+    /**
+     * Save or update a Security User by openemis_no.
+     * Returns the saved Entity on success, or a JSON Response on failure.
+     *
+     * @return \Cake\Datasource\EntityInterface|\Cake\Http\Response
+     */
+    private function saveSecurityUser(array $userData): \Cake\Datasource\EntityInterface|Response
     {
-        $securityUsers = self::getDynamicTableInstance('User.Users');//POCOR-8706
-        $checkStudentExist = $securityUsers->find()->where(['openemis_no' => $userData['openemis_no']])->first();
-//        self::debug($userData);
-        if ($checkStudentExist) {
-            $userData['id'] = $checkStudentExist->id;
-            unset($userData['username'], $userData['password']);
-            $entity = $securityUsers->patchEntity($checkStudentExist, $userData);
-        } else {
-            $entity = $securityUsers->newEntity($userData);
+        $securityUsers = self::getDynamicTableInstance('User.Users'); // POCOR-8706
+        if($userData['mobile_number'] == ''){
+            unset($userData['mobile_number']);
         }
-        //POCOR-8706(attached behaviour to reflect users in moodle created from directory)
-        $securityUsers->addBehavior('User.MoodleCreateUser');
+        if($userData['email'] == ''){
+            unset($userData['email']);
+        }
+        // Find existing by openemis_no
+        $existing = $securityUsers->find()
+            ->where(['openemis_no' => $userData['openemis_no'] ?? null])
+            ->first();
+
+        if ($existing) {
+            // Prevent accidental username/password overwrite during update
+            $userData['id'] = $existing->id;
+            unset($userData['username'], $userData['password']);
+            $entity = $securityUsers->patchEntity($existing, $userData);
+        } else {
+            // POCOR-9181 [START]
+            try {
+                $entity = $securityUsers->newEntity($userData);
+            } catch (\Throwable $e) {
+                Log::error(__FUNCTION__ . ': newEntity failed: ' . $e->getMessage());
+                return $this->sendJsonResponse(
+                    ['message' => 'Failed to create user', 'detail' => $e->getMessage()],
+                    500
+                );
+            }
+            // POCOR-9181 [END]
+        }
+
+        // Validation errors from patch/new stage
+        if ($entity->hasErrors()) {
+            return $this->sendJsonResponse(
+                ['message' => 'Validation failed', 'errors' => $entity->getErrors()],
+                422
+            );
+        }
+
+        // Attach behavior once (avoid duplicate add on multiple calls)
+        $behaviors = $securityUsers->behaviors();
+        if (!$behaviors->has('MoodleCreateUser')) {
+            $securityUsers->addBehavior('User.MoodleCreateUser');
+        }
 
         try {
-            return $securityUsers->save($entity);
-        } catch (\Exception $e) {
-            Log::debug(__FUNCTION__);
+            $saved = $securityUsers->save($entity, ['atomic' => false]);
 
-            Log::debug('Error: ' . $e->getMessage());
-//            Log::debug($entity);
-// POCOR-9011 start
-            if (strpos($e->getMessage(), 'Duplicate entry') !== false) {
-                if (strpos($e->getMessage(), 'unique_email') !== false) {
+            if ($saved === false) {
+                // buildRules or persistence failed without throwing
+                return $this->sendJsonResponse(
+                    ['message' => 'Failed to save user', 'errors' => $entity->getErrors()],
+                    400
+                );
+            }
+
+            // Success: return the persisted entity (same instance, PK set/updated)
+            return $saved;
+
+        } catch (\Throwable $e) {
+            Log::error(__FUNCTION__ . ': save failed: ' . $e->getMessage());
+
+            $msg = $e->getMessage();
+            // POCOR-9011 start — keep your duplicate parsing
+            if (str_contains($msg, 'Duplicate entry')) {
+                if (str_contains($msg, 'email')) {
                     return $this->sendJsonResponse(['message' => 'Duplicate email'], 400);
-                } elseif (strpos($e->getMessage(), 'unique_mobile_number') !== false) {
+                }
+                if (str_contains($msg, 'mobile')) {
                     return $this->sendJsonResponse(['message' => 'Duplicate mobile number'], 400);
                 }
             }
-            return $this->sendJsonResponse(['message' => 'Failed to save user'], 500);
             // POCOR-9011 end
+
+            return $this->sendJsonResponse(
+                ['message' => 'Failed to save moodle user', 'detail' => $msg],
+                500
+            );
         }
     }
 
@@ -6773,7 +7185,7 @@ class InstitutionsController extends AppController
      * @param array $requestData
      * @param int $userRecordId
      * @param int $userId
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function handleNationalities($requestData, $userRecordId, $userId)
     {
@@ -6798,7 +7210,7 @@ class InstitutionsController extends AppController
      * @param string $nationalityName
      * @param int $userId
      * @return \Cake\Datasource\EntityInterface|false
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function createNewNationality($nationalityName, $userId)
     {
@@ -6831,7 +7243,7 @@ class InstitutionsController extends AppController
      * @param int $nationalityId
      * @param int $userRecordId
      * @param int $userId
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function saveUserNationality($nationalityId, $userRecordId, $userId)
     {
@@ -6878,7 +7290,7 @@ class InstitutionsController extends AppController
      * @param array $requestData
      * @param int $userRecordId
      * @param int $userId
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function handleIdentities($requestData, $userRecordId, $userId)
     {
@@ -6932,7 +7344,7 @@ class InstitutionsController extends AppController
      * @param array $requestData
      * @param int $userRecordId
      * @param int $userId
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function handleContacts($requestData, $userRecordId, $userId)
     {
@@ -6949,7 +7361,7 @@ class InstitutionsController extends AppController
      * @param string $contactValue
      * @param int $userRecordId
      * @param int $userId
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function saveNewUserContact($contactTypeId, $contactValue, $userRecordId, $userId)
     {
@@ -7009,7 +7421,7 @@ class InstitutionsController extends AppController
      * @param array $requestData
      * @param int $userId
      * @param int $createdUserId
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function handleCustomFields($userType, $requestData, $userId, $createdUserId)
     {
@@ -7086,7 +7498,7 @@ class InstitutionsController extends AppController
      *
      * @param string $userType
      * @return \Cake\ORM\Table
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function getCustomFieldValuesTable($userType)
     {
@@ -7108,7 +7520,7 @@ class InstitutionsController extends AppController
      * @param array $requestData
      * @param int $userRecordId
      * @param int $userId
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function handleStudentInstitutionData(array $requestData, $userRecordId, $userId)
     {
@@ -7118,6 +7530,14 @@ class InstitutionsController extends AppController
         $academicPeriodId = $requestData['academic_period_id'] ?? null;
         $startDate = !empty($requestData['start_date']) ? date('Y-m-d', strtotime($requestData['start_date'])) : null;
         $endDate = !empty($requestData['end_date']) ? date('Y-m-d', strtotime($requestData['end_date'])) : null;
+        //POCOR-9635: end_date sent as "0000-00-00" or "1970-01-01" from disabled form field — fall back to academic period end_date
+        if (empty($endDate) || $endDate === '1970-01-01' || $endDate === '0000-00-00') {
+            if (!empty($academicPeriodId)) {
+                $AcademicPeriods = self::getDynamicTableInstance('AcademicPeriod.AcademicPeriods');
+                $period = $AcademicPeriods->find()->select(['end_date'])->where(['id' => $academicPeriodId])->first();
+                $endDate = !empty($period) ? date('Y-m-d', strtotime($period->end_date)) : null;
+            }
+        }
         //POCOR-8434 starts
         $studentAdmissionStatus = !empty($requestData['student_admission_status']) ? $requestData['student_admission_status'] : null;//POCOR-7716
         $studentAdmissionStatusValue = !empty($requestData['student_admission_status_value']) ? $requestData['student_admission_status_value'] : null;//POCOR-7716
@@ -7125,7 +7545,7 @@ class InstitutionsController extends AppController
         $saved_student = [];
         if ($studentAdmissionStatusValue == 0 || strtolower($studentAdmissionStatus) == "enrolled") {//POCOR-7716 (0 is set for enrolled as in table no id will be equal tp zero)
             if (!empty($educationGradeId) && !empty($academicPeriodId) && !empty($institutionId) && !empty($startDate) && !empty($endDate)) {
-                $institutionStudents = self::getDynamicTableInstance('institution_students');
+                $institutionStudents = self::getDynamicTableInstance('Institution.Students');
                 $entityStudentsData = [
                     'id' => Text::uuid(),
                     'student_status_id' => $requestData['student_status_id'] ?? null,
@@ -7142,18 +7562,23 @@ class InstitutionsController extends AppController
                 ];
                 $entityStudentsData = $institutionStudents->newEntity($entityStudentsData);
                 try {
-                    $saved_student['institution_student'] = $institutionStudents->save($entityStudentsData)->toArray();
+                    $savedResult = $institutionStudents->save($entityStudentsData);
+                    if ($savedResult !== false) {
+                        $saved_student['institution_student'] = $savedResult->toArray();
+                    } else {
+                        //POCOR-9635: save returned false (validation failure) — toArray() on false caused fatal crash
+                        Log::error('[POCOR-9635] institution_students save failed in saveStudentData for student_id=' . ($entityStudentsData->student_id ?? 'unknown') . ' institution_id=' . ($entityStudentsData->institution_id ?? 'unknown') . ' errors=' . json_encode($entityStudentsData->getErrors()));
+                    }
                 } catch (\Exception $exception) {
                     Log::debug(__FUNCTION__);
-
                     Log::debug('Error: ' . $exception->getMessage());
                 }
             }
         }
         //POCOR-8434 starts
         if (!empty($institutionId) && $studentAdmissionStatusValue == 0 && strtolower($studentAdmissionStatus) == "enrolled") {
-            $workflows = TableRegistry::get('Workflow.Workflows');
-            $workflowSteps = TableRegistry::get('Workflow.WorkflowSteps');
+            $workflows = TableRegistry::getTableLocator()->get('Workflow.Workflows');
+            $workflowSteps = TableRegistry::getTableLocator()->get('Workflow.WorkflowSteps');
             $workflowResults = $workflows->find()
                 ->select(['workflowSteps_id' => $workflowSteps->aliasField('id')])
                 ->LeftJoin([$workflowSteps->getAlias() => $workflowSteps->getTable()], [
@@ -7167,7 +7592,7 @@ class InstitutionsController extends AppController
             $workflowStepId = $workflowResults->workflowSteps_id;
 
             if (!empty($educationGradeId) && !empty($institutionId) && !empty($academicPeriodId) && !empty($workflowResults)) {
-                $institutionStudentEnrolment = TableRegistry::get('Institution.StudentEnrolment');
+                $institutionStudentEnrolment = TableRegistry::getTableLocator()->get('Institution.StudentEnrolment');
                 $entityEnrolmentData = [
                     'start_date' => $startDate,
                     'end_date' => $endDate,
@@ -7193,7 +7618,7 @@ class InstitutionsController extends AppController
         } else if(!empty($institutionId)) {
             $workflowStepId = $studentAdmissionStatusValue;
 
-            $workflowStepsTable = TableRegistry::get('Workflow.WorkflowSteps');
+            $workflowStepsTable = TableRegistry::getTableLocator()->get('Workflow.WorkflowSteps');
             $workflowStepData = $workflowStepsTable->find()->contain('Workflows')
                 ->where([
                     $workflowStepsTable->aliasField('id') => $workflowStepId
@@ -7201,7 +7626,7 @@ class InstitutionsController extends AppController
 
             if($workflowStepData->workflow->name == 'Student Admission'){
                 if (!empty($educationGradeId) && !empty($institutionId) && !empty($academicPeriodId)) {
-                    $institutionStudentAdmission = TableRegistry::get('Institution.StudentAdmission');
+                    $institutionStudentAdmission = TableRegistry::getTableLocator()->get('Institution.StudentAdmission');
                     $entityAdmissionData = [
                         'start_date' => $startDate,
                         'end_date' => $endDate,
@@ -7215,15 +7640,35 @@ class InstitutionsController extends AppController
                         'created_user_id' => $userId,
                         'created' => date('Y-m-d H:i:s')
                     ];
-                    //save in institution_student_admission table
-                    $entityAdmissionData = $institutionStudentAdmission->newEntity($entityAdmissionData);
-                    $InstitutionAdmissionResult = $institutionStudentAdmission->save($entityAdmissionData);
+                    // POCOR-9323: start save in institution_student_admission table
+                    $entityAdmission = $institutionStudentAdmission->newEntity($entityAdmissionData);
+
+// Check validation errors before attempting save
+                    $errors = method_exists($entityAdmission, 'getErrors')
+                        ? $entityAdmission->getErrors()
+                        : $entityAdmission->errors(); // CakePHP <3.4
+
+                    if (!empty($errors)) {
+                        Log::debug('Admission validation failed; skipping candidate number gen.');
+                        // optionally Log::debug(print_r($errors, true));
+                        return;
+                    }
+
+// Try save
+                    $admissionSaved = $institutionStudentAdmission->save($entityAdmission);
+
+                    if (!$admissionSaved) {
+                        Log::debug('Admission save failed; skipping candidate number gen.');
+                        return;
+                    }
+
+                    // POCOR-9323: end
                     unset($entityAdmissionData);//POCOR-7716
                     unset($InstitutionAdmissionResult);//POCOR-7716
                 }
             } else if($workflowStepData->workflow->name == 'Student Enrolment') {
                 if (!empty($educationGradeId) && !empty($institutionId) && !empty($academicPeriodId)) {
-                    $institutionStudentEnrolment = TableRegistry::get('Institution.StudentEnrolment');
+                    $institutionStudentEnrolment = TableRegistry::getTableLocator()->get('Institution.StudentEnrolment');
                     $entityEnrolmentData = [
                         'start_date' => $startDate,
                         'end_date' => $endDate,
@@ -7249,8 +7694,8 @@ class InstitutionsController extends AppController
             }
         }
         //previous code commented by Abhinav
-        // $workflows = TableRegistry::get('Workflow.Workflows');
-        // $workflowSteps = TableRegistry::get('Workflow.WorkflowSteps');
+        // $workflows = TableRegistry::getTableLocator()->get('Workflow.Workflows');
+        // $workflowSteps = TableRegistry::getTableLocator()->get('Workflow.WorkflowSteps');
         // $workflowResults = $workflows->find()
         //     ->select(['workflowSteps_id' => $workflowSteps->aliasField('id')])
         //     ->LeftJoin([$workflowSteps->getAlias() => $workflowSteps->getTable()], [
@@ -7273,7 +7718,7 @@ class InstitutionsController extends AppController
         if (!empty($educationGradeId) && !empty($institutionId) && !empty($academicPeriodId) && !empty($institutionClassId)) {
             $studentStatuses = self::getDynamicTableInstance('Student.StudentStatuses');
             $statuses = $studentStatuses->findCodeList();
-            $institutionClassStudents = self::getDynamicTableInstance('institution_class_students');
+            $institutionClassStudents = self::getDynamicTableInstance('Institution.InstitutionClassStudents');
             $entityClassData = [
                 'id' => Text::uuid(),
                 'student_id' => $userRecordId,
@@ -7287,7 +7732,13 @@ class InstitutionsController extends AppController
             ];
             $entityClassData = $institutionClassStudents->newEntity($entityClassData);
             try {
-                $saved_student['institution_class_student'] = $institutionClassStudents->save($entityClassData)->toArray();
+                $savedClassResult = $institutionClassStudents->save($entityClassData);
+                if ($savedClassResult !== false) {
+                    $saved_student['institution_class_student'] = $savedClassResult->toArray();
+                } else {
+                    //POCOR-9635: save returned false — toArray() on false would cause fatal crash
+                    Log::error('[POCOR-9635] institution_class_students save failed in saveStudentData for student_id=' . ($entityClassData->student_id ?? 'unknown') . ' institution_id=' . ($entityClassData->institution_id ?? 'unknown') . ' errors=' . json_encode($entityClassData->getErrors()));
+                }
             } catch (\Exception $exception) {
                 Log::debug(__FUNCTION__);
                 Log::debug('Error: ' . $exception->getMessage());
@@ -7301,10 +7752,11 @@ class InstitutionsController extends AppController
         return $saved_student;
     }
 
+
     /**
      * POCOR-7146
      * POCOR-7224 refactored
-     * @author for refactioring Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      * assign Role and group to student while creating student
      **/
     private
@@ -7327,15 +7779,20 @@ class InstitutionsController extends AppController
             return;
         }
         //if he/she is not transferred - create new security group
-        $security_group = self::createNewStudentSecurityGroup($student_id, $security_group_id, $student_role_id);
-        return ;
+        $student_security_groups = self::getStudentSecurityGroups($student_id, $student_role_id);
+        //check that the student is not in other groups
+        if (sizeof($student_security_groups) == 0) {
+            self::createNewStudentSecurityGroup($student_id, $security_group_id, $student_role_id);
+            return;
+        }
+//        return ;
 
     }
 
 
     /**
      * @return int
-     * @author for refactioring Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private
     static function getStudentSecurityRoleId(): int
@@ -7365,7 +7822,7 @@ class InstitutionsController extends AppController
     /**
      * @param $institutionId
      * @return integer
-     * @author for refactioring Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private
     static function getInstitutionSecurityGroupId($institutionId)
@@ -7406,7 +7863,7 @@ class InstitutionsController extends AppController
      * @param $student_id
      * @param $student_role_id
      * @return array
-     * @author for refactioring Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private
     static function getStudentSecurityGroups($student_id, $student_role_id)
@@ -7427,7 +7884,7 @@ class InstitutionsController extends AppController
      * @param $student_id
      * @param $security_group_id
      * @param $student_role_id
-     * @author for refactioring Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private
     static function createNewStudentSecurityGroup($student_id, $security_group_id, $student_role_id)
@@ -7452,7 +7909,7 @@ class InstitutionsController extends AppController
      * @param $student_id
      * @param $institutionTbl
      * @return mixed
-     * @author for refactioring Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private
     static function getPreviousSecurityGroupId($institution_id, $student_id)
@@ -7468,7 +7925,7 @@ class InstitutionsController extends AppController
                 $TransfersTbl->aliasField('institution_id'),
                 $TransfersTbl->aliasField('previous_institution_id')
             ])
-            ->leftJoin([$TransfersTbl->alias() => $TransfersTbl->table()],
+            ->leftJoin([$TransfersTbl->getAlias() => $TransfersTbl->getTable()],
                 [
                     $TransfersTbl->aliasField('student_id') . '=' . $student_id,
                     $TransfersTbl->aliasField('institution_id') => $institution_id
@@ -7498,16 +7955,15 @@ class InstitutionsController extends AppController
      * @param $security_group_id
      * @param $previous_security_group_id
      * @param $student_role_id
-     * @author for refactioring Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
-    private
-    static function makeStudentSecurityGroupTransfer($student_id, $security_group_id, $previous_security_group_id, $student_role_id)
+    private static function makeStudentSecurityGroupTransfer($student_id, $security_group_id, $previous_security_group_id, $student_role_id)
     {
         $securityGroupUsersTbl = self::getDynamicTableInstance('security_group_users');
         $securityGroupUsersTbl->updateAll(
             [
                 'security_group_id' => $security_group_id,
-                'created' => new Time('NOW')
+                'created' => new FrozenTime('NOW')
             ],
             [
                 'security_group_id' => $previous_security_group_id,
@@ -7515,6 +7971,7 @@ class InstitutionsController extends AppController
                 'security_role_id' => $student_role_id
             ]
         );
+        return true;
     }
 
     /**
@@ -7523,7 +7980,7 @@ class InstitutionsController extends AppController
      * @param array $requestData
      * @param int $userRecordId
      * @param int $userId
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function handleStudentTransfer(array $requestData, $userRecordId, $userId)
     {
@@ -7692,7 +8149,7 @@ class InstitutionsController extends AppController
      * @param string $workflowName
      * @param string $stepName
      * @return int|null
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function getWorkflowStepId($workflowName, $stepName)
     {
@@ -7711,71 +8168,14 @@ class InstitutionsController extends AppController
     }
 
     /**
-     * Triggers webhooks for a user. POCOR-8231. Temporarily Disabled
-     *
-     * @param int $userRecordId
-     * @param array $requestData
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
-     */
-    private function triggerWebhooks($userRecordId, array $requestData)
-    {
-        return; // @todo
-        $institutionStudents = self::getDynamicTableInstance('Institution.Students');
-        $bodyData = $institutionStudents->find('all', [
-            'contain' => [
-                'Institutions',
-                'EducationGrades',
-                'AcademicPeriods',
-                'StudentStatuses',
-                'Users',
-                'Users.Genders',
-                'Users.MainNationalities',
-                'Users.Identities.IdentityTypes',
-                'Users.AddressAreas',
-                'Users.BirthplaceAreas',
-                'Users.Contacts.ContactTypes'
-            ]
-        ])->where([
-            $institutionStudents->aliasField('student_id') => $userRecordId
-        ])->toArray();
-
-        if (!empty($bodyData)) {
-            foreach ($bodyData as $value) {
-                $body = $this->prepareWebhookBody($value);
-                $webhooks = self::getDynamicTableInstance('Webhook.Webhooks');
-                if (!empty($requestData['student_id'])) {
-                    $webhooks->triggerShell('student_update', ['username' => ''], $body);
-                } else {
-                    $webhooks->triggerShell('student_create', ['username' => ''], $body);
-                }
-            }
-        }
-    }
-
-    /**
-     * Prepares the webhook body. returns empty string yet
-     * POCOR-8231
-     * @param array $student
-     * @return array
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
-     */
-    private function prepareWebhookBody($student)
-    {
-        return "";
-        // Logic to prepare webhook body
-        // ...
-    }
-
-    /**
      * Handles institution data for a staff member.
      * POCOR-8231
      *
      * @param array $requestData
      * @param int $userRecordId
      * @param int $userId
-     * @return void
      * @throws \Cake\ORM\Exception\PersistenceFailedException
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function handleStaffInstitutionData($requestData, $userRecordId, $userId)
     {
@@ -7791,7 +8191,7 @@ class InstitutionsController extends AppController
             $startYear = date('Y', strtotime($startDate));
             $is_homeroom = (array_key_exists('is_homeroom', $requestData)) ? $requestData['is_homeroom'] : 0; //POCOR-5070
 
-            $institutionStaffs = self::getDynamicTableInstance('institution_staff');
+            $institutionStaffs = self::getDynamicTableInstance('Institution.InstitutionStaff');
             $institutionPositions = self::getDynamicTableInstance('institution_positions');
             $securityGroupUsers = self::getDynamicTableInstance('security_group_users');
             $StaffStatuses = self::getDynamicTableInstance('Staff.StaffStatuses');
@@ -7828,7 +8228,8 @@ class InstitutionsController extends AppController
             ];
 
             $entity = $institutionStaffs->newEntity($entityStaffData);
-            return $institutionStaffs->save($entity);
+            $result = $institutionStaffs->save($entity, ['associated' => false]);
+            return $result ?? [];
         }
 
     }
@@ -7844,7 +8245,7 @@ class InstitutionsController extends AppController
      * @return string|null
      * @throws \Cake\ORM\Exception\PersistenceFailedException
      * @throws \Cake\Datasource\Exception\RecordNotFoundException
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function getSecurityGroupUserId($securityGroupUsers, $security_group_id, $userRecordId, $userId, $securityRoleId)
     {
@@ -7880,7 +8281,7 @@ class InstitutionsController extends AppController
      * @param int $staffPositionTitleId
      * @return int | null
      * @throws \Cake\Datasource\Exception\RecordNotFoundException
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function getSecurityRoleID($staffPositionTitleId)
     {
@@ -7897,7 +8298,7 @@ class InstitutionsController extends AppController
      * @param int $userRecordId
      * @return void
      * @throws \Cake\ORM\Exception\PersistenceFailedException
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private function handleShifts($requestData, $userRecordId)
     {
@@ -7916,8 +8317,6 @@ class InstitutionsController extends AppController
                 $entity = $institutionStaffShifts->newEntity($shiftData);
                 $institutionStaffShifts->save($entity);
             }
-        } else {
-            self::triggerWebhooksForStaff($userRecordId); //POCOR-7971
         }
     }
 
@@ -7925,7 +8324,7 @@ class InstitutionsController extends AppController
      * Saves guardian data. POCOR-8337
      *
      * @return \Cake\Http\Response|null
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public function saveGuardianData()
     {
@@ -7979,7 +8378,7 @@ class InstitutionsController extends AppController
      * Saves other user data. POCOR-8337
      *
      * @return \Cake\Http\Response|null
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public function saveOtherData()
     {
@@ -8032,7 +8431,7 @@ class InstitutionsController extends AppController
      * @param $userRecordId
      * @param $userId
      * @return array|\Cake\Datasource\EntityInterface|Exception|false
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      *
      */
     private function handleGuardians($guardianRelationId, $studentOpenemisNo, $userRecordId, $userId)
@@ -8044,7 +8443,7 @@ class InstitutionsController extends AppController
                     $SecurityUsers->aliasField('openemis_no') => $studentOpenemisNo
                 ])->first();
             //get id from `security_group_users` table
-            $StudentGuardians = self::getDynamicTableInstance('student_guardians');
+            $StudentGuardians = self::getDynamicTableInstance('Student.StudentGuardians');
             $entityGuardiansData = [
                 'id' => Text::uuid(),
                 'student_id' => $StudentData->id,
@@ -8065,7 +8464,7 @@ class InstitutionsController extends AppController
                 // If the entity already exists, update its data
                 $existingEntity = $StudentGuardians->patchEntity($existingEntity, $entityGuardiansData);
                 try {
-                    return $StudentGuardians->save($existingEntity);
+                    return $StudentGuardians->save($existingEntity, ['associated' => false]);
                 } catch (\Exception $e) {
                     // Handle save error
                     throw $e;
@@ -8074,7 +8473,7 @@ class InstitutionsController extends AppController
                 // If the entity does not exist, create a new one
                 $newEntity = $StudentGuardians->newEntity($entityGuardiansData);
                 try {
-                    return $StudentGuardians->save($newEntity);
+                    return $StudentGuardians->save($newEntity, ['associated' => false]);
                 } catch (\Exception $e) {
                     // Handle save error
                     throw $e;
@@ -8084,7 +8483,7 @@ class InstitutionsController extends AppController
 
             $entityGuardiansData = $StudentGuardians->newEntity($entityGuardiansData);
             try {
-                return $StudentGuardians->save($entityGuardiansData, ['checkExisting' => true]);
+                return $StudentGuardians->save($entityGuardiansData, ['checkExisting' => true, 'associated' => false]);
             } catch (\Exception $e) {
                 Log::debug(__FUNCTION__);
 
@@ -8194,51 +8593,106 @@ class InstitutionsController extends AppController
 
     /**
      * Change for hiding/showing external search. POCOR-8231
-     * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
+     *     POCOR-9118 refactored for OpenEMIS Core search
      */
-    public function checkConfigurationForExternalSearch()
+    public function checkConfigurationForExternalSearch(): Response
     {
         $this->request->allowMethod(['post']);
+        $data   = $this->request->getData();
+        $params = $data['params'] ?? [];
+//        Log::debug(print_r([__FUNCTION__ => $params], true));
+        $identityTypeId = (int)($params['identity_type_id'] ?? 0);
+        $nationalityId  = (int)($params['nationality_id'] ?? 0);
 
-        $requestData = $this->request->getData();
-        $requestParams = $requestData['params'] ?? [];
-
-        $identity_type_id = $requestParams['identity_type_id'] ?? 0;
-        $nationality_id = $requestParams['nationality_id'] ?? 0;
-
-        if (!$identity_type_id || !$nationality_id) {
-            return $this->sendJsonResponse([["value" => 'None', "showExternalSearch" => false]]);
+        if (!$identityTypeId || !$nationalityId) {
+            return $this->sendJsonResponse([
+                ['value' => 'None', 'showExternalSearch' => false]
+            ]);
         }
 
-        $configItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
-        $configItemsResultQuery = $configItems
-            ->find('all')
-            ->select(['id' => $configItems->aliasField('id'),
-                'name' => $configItems->aliasField('name')])
-            ->innerJoin(['Nationalities' => 'nationalities'], [
-                'Nationalities.id = ' . $nationality_id,
-                'Nationalities.identity_type_id = ' . $identity_type_id,
-                'Nationalities.external_validation = ' . $configItems->aliasField('id')
+        $configItemsTable = TableRegistry::getTableLocator()
+            ->get('Configuration.ConfigItems');
+
+        // 1) Fetch non–“OpenEMIS Core” data sources
+        $regularQuery = $configItemsTable->find()
+            ->select([
+                'id'   => $configItemsTable->aliasField('id'),
+                'name' => $configItemsTable->aliasField('name'),
             ])
             ->where([
-                $configItems->aliasField('type = "External Data Source - Identity"'),
-                $configItems->aliasField('value = 1')
+                $configItemsTable->aliasField('type = ')  . '"External Data Source - Identity"', // POCOR-9481
+                $configItemsTable->aliasField('value = ') . 1,
+                $configItemsTable->aliasField('name !=') . '"OpenEMIS Core"',
             ])
+            ->innerJoin(
+                ['Nationalities' => 'nationalities'],
+                [
+                    'Nationalities.id = '            . $nationalityId, // POCOR-9481
+                    'Nationalities.identity_type_id = ' . $identityTypeId,
+                    'Nationalities.external_validation = ' . $configItemsTable->aliasField('id'),
+                ]
+            )
             ->disableHydration();
 
-        $configItemsResult = $configItemsResultQuery->toArray();
+        $regularResults = $regularQuery->toArray();
+//        $regularResultSql = $regularQuery->sql(); // POCOR-9481
+//        Log::debug(print_r([__FUNCTION__ => $regularResultSql,
+//            __LINE__ => $regularResults], true));
 
+        // 2) Check for “OpenEMIS Core” match via ExternalDataSourceAttributes
+        $openEmisCoreItem = $configItemsTable->find()
+            ->select(['name'])
+            ->where([
+                'type'  => 'External Data Source - Identity',
+                'value' => 1,
+                'name'  => 'OpenEMIS Core',
+            ])
+            ->first();
 
-        $resultArray = array_map(function ($result) {
-            return ["value" => $result['name'], "showExternalSearch" => true];
-        }, $configItemsResult);
+        $coreResults = [];
+        if ($openEmisCoreItem) {
+            $edaTable = TableRegistry::getTableLocator()
+                ->get('Configuration.ExternalDataSourceAttributes');
 
+            $match = $edaTable->find()
+                ->select(['value'])
+                ->where([
+                    'external_data_source_type' => 'OpenEMIS Core',
+                    'attribute_field'           => 'identity_type_id',
+                    'value'                     => $identityTypeId,
+                ])
+                ->first();
+
+            if ($match) {
+                $coreResults[] = [
+                    'name' => $openEmisCoreItem->name
+                ];
+            }
+        }
+
+        // 3) Map both sets into the unified result format
+        $results = array_merge($regularResults, $coreResults);
+        $resultArray = [];
+
+        foreach ($results as $row) {
+            $resultArray[] = [
+                'value'              => $row['name'],
+                'showExternalSearch' => true
+            ];
+        }
+
+        // 4) Fallback if nothing matched
         if (empty($resultArray)) {
-            $resultArray[] = ["value" => 'None', "showExternalSearch" => false];
+            $resultArray[] = [
+                'value'              => 'None',
+                'showExternalSearch' => false
+            ];
         }
 
         return $this->sendJsonResponse($resultArray);
     }
+
 
     public
     function checkUserAge()
@@ -8584,7 +9038,7 @@ class InstitutionsController extends AppController
      * @return array
      * @ticket POCOR-6930, POCOR-7916
      * @author Anubhav Jain <anubhav.jain@mail.valuecoders.com>
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public
     function getCspdData()
@@ -9325,102 +9779,6 @@ class InstitutionsController extends AppController
         $this->personalDashboard($action, $userRole, $userID, $institutionID, $hasPermission);
     }
 
-    /**
-     * POCOR-6995
-     * show Institution Class data in webhook
-     **/
-    private
-    function institutionClassStudentData($institutionClassId)
-    {
-        $InstitutionClasses = self::getDynamicTableInstance('Institution.InstitutionClasses');
-        $bodyData = $InstitutionClasses->find('all',
-            ['contain' => [
-                'Institutions',
-                'EducationGrades',
-                'Staff',
-                'AcademicPeriods',
-                'InstitutionShifts',
-                'InstitutionShifts.ShiftOptions',
-                'ClassesSecondaryStaff.SecondaryStaff',
-                'Students',
-                'Students.Genders'
-            ],
-            ])->where([
-            $InstitutionClasses->aliasField('id') => $institutionClassId
-        ]);
-
-        $grades = $gradeId = $secondaryTeachers = $students = [];
-
-        if (!empty($bodyData)) {
-            foreach ($bodyData as $key => $value) {
-                $capacity = $value->capacity;
-                $shift = $value->institution_shift->shift_option->name;
-                $academicPeriod = $value->academic_period->name;
-                $homeRoomteacher = $value->staff->openemis_no;
-                $institutionId = $value->institution->id;
-                $institutionName = $value->institution->name;
-                $institutionCode = $value->institution->code;
-                $institutionClassId = $institutionClassId;
-                $institutionClassName = $value->name;
-
-                if (!empty($value->education_grades)) {
-                    foreach ($value->education_grades as $key => $gradeOptions) {
-                        $grades[] = $gradeOptions->name;
-                        $gradeId[] = $gradeOptions->id;
-                    }
-                }
-
-                if (!empty($value->classes_secondary_staff)) {
-                    foreach ($value->classes_secondary_staff as $key => $secondaryStaffs) {
-                        $secondaryTeachers[] = $secondaryStaffs->secondary_staff->openemis_no;
-                    }
-                }
-
-                $maleStudents = 0;
-                $femaleStudents = 0;
-                if (!empty($value->students)) {
-                    foreach ($value->students as $key => $studentsData) {
-                        $students[] = $studentsData->openemis_no;
-                        if ($studentsData->gender->code == 'M') {
-                            $maleStudents = $maleStudents + 1;
-                        }
-                        if ($studentsData->gender->code == 'F') {
-                            $femaleStudents = $femaleStudents + 1;
-                        }
-                    }
-                }
-
-            }
-        }
-
-        $body = array();
-
-        $body = [
-            'institution_Class' =>
-                [
-                    'institutions_id' => !empty($institutionId) ? $institutionId : NULL,
-                    'institutions_name' => !empty($institutionName) ? $institutionName : NULL,
-                    'institutions_code' => !empty($institutionCode) ? $institutionCode : NULL,
-                    'institutions_classes_id' => $institutionClassId,
-                    'institutions_classes_name' => $institutionClassName,
-                    'academic_periods_name' => !empty($academicPeriod) ? $academicPeriod : NULL,
-                    'shift_options_name' => !empty($shift) ? $shift : NULL,
-                    'institutions_classes_capacity' => !empty($capacity) ? $capacity : NULL,
-                    'education_grades_id' => !empty($gradeId) ? $gradeId : NULL,
-                    'education_grades_name' => !empty($grades) ? $grades : NULL,
-                    'institution_classes_total_male_students' => !empty($maleStudents) ? $maleStudents : 0,
-                    'institution_classes_total_female_studentss' => !empty($femaleStudents) ? $femaleStudents : 0,
-                    'total_students' => !empty($students) ? count($students) : 0,
-                    'institution_classes_staff_openemis_no' => !empty($homeRoomteacher) ? $homeRoomteacher : NULL,
-                    'institution_classes_secondary_staff_openemis_no' => !empty($secondaryTeachers) ? $secondaryTeachers : NULL,
-                    'institution_class_students_openemis_no' => !empty($students) ? $students : NULL
-                ],
-        ];
-
-        return $body;
-    }
-
-
 // POCOR-8334 END
 
     private
@@ -9480,6 +9838,13 @@ class InstitutionsController extends AppController
         $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'User.UserHistories']);
     }//POCOR -8333 ends
 
+    //POCOR -8333 starts
+    public
+    function StaffHistories()
+    {
+        $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'User.UserHistories']);
+    }//POCOR -8333 ends
+
     public function History()
     {
         $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'Institution.InstitutionHistories']);
@@ -9500,140 +9865,7 @@ class InstitutionsController extends AppController
         \Cake\Log\Log::debug($message);
     }
 
-    //POCOR-7971 start
-    public function triggerWebhooksForStaff($userRecordId)
-    {
-        $staff = self::getDynamicTableInstance('Institution.Staff');
-        $bodyData = $staff->find('all',
-                                [ 'contain' => [
-                                    'Institutions',
-                                    'StaffTypes',
-                                    'StaffPositionProfiles',
-                                    'Positions',
-                                    'Positions.StaffPositionTitles',
-                                    'Users',
-                                    'Users.Genders',
-                                    'Users.MainNationalities',
-                                    'Users.Identities.IdentityTypes',
-                                    'Users.AddressAreas',
-                                    'Users.BirthplaceAreas',
-                                    'Users.Contacts.ContactTypes'
-                                ],
-                    ])->where([
-                        $staff->aliasField('staff_id') => $userRecordId
-                    ]);
 
-        if (!empty($bodyData)) {
-            foreach ($bodyData as $key => $value) {
-                $institutionStaffId = $value->id;
-                $user_id = $value->user->id;
-                $openemis_no = $value->user->openemis_no;
-                $first_name = $value->user->first_name;
-                $middle_name = $value->user->middle_name;
-                $third_name = $value->user->third_name;
-                $last_name = $value->user->last_name;
-                $preferred_name = $value->user->preferred_name;
-                $gender = $value->user->gender->name;
-                $nationality = $value->user->main_nationality->name;
-                $dateOfBirth = $value->user->date_of_birth;
-
-                $address = $value->user->address;
-                $postalCode = $value->user->postal_code;
-                $addressArea = $value->user->address_area->name;
-                $birthplaceArea = $value->user->birthplace_area->name;
-                $role = $value->user->is_staff;
-
-                $contactValue = [];
-                $contactType = [];
-                if(!empty($value->user['contacts'])) {
-                    foreach ($value->user['contacts'] as $key => $contact) {
-                        $contactValue[] = $contact->value;
-                        $contactType[] = $contact->contact_type->name;
-                    }
-                }
-
-                $identityNumber = [];
-                $identityType = [];
-                if(!empty($value->user['identities'])) {
-                    foreach ($value->user['identities'] as $key => $identity) {
-                        $identityNumber[] = $identity->number;
-                        $identityType[] = $identity->identity_type->name;
-                    }
-                }
-
-                $username = $value->user->username;
-                $institution_id = $value->institution->id;
-                $institutionName = $value->institution->name;
-                $institutionCode = $value->institution->code;
-
-                $position_no = $value->position->position_no;
-                $staff_position_titles_type = $value->position->staff_position_title->type;
-                $staff_types_name = $value->staff_type->name;
-
-                if($staff_position_titles_type == 1 ){
-                    $class= 'Teaching';
-                } else {
-                    $class = 'Non-Teaching';
-                }
-                $staff_position_titles_name = $value->position->staff_position_title->name;
-
-                $startDate = $value->start_date;
-                $endDate = $value->end_date;
-
-            }
-        }
-        $shift =  self::getDynamicTableInstance('Institution.InstitutionShifts');
-        $shiftData = $shift->find('all',
-                            [ 'contain' => [
-                                'ShiftOptions'
-                            ],
-                ])->where([
-                    $shift->aliasField('id') => $userRecordId
-                ]);
-        if (!empty($shiftData)) {
-            foreach ($shiftData as $k => $val) {
-                $shiftName =  $val->shift_option->name;
-            }
-        }
-        $body = array();
-        $body = [
-            'security_users_id' => !empty($user_id) ? $user_id : NULL,
-            'security_users_openemis_no' => !empty($openemis_no) ? $openemis_no : NULL,
-            'security_users_first_name' =>  !empty($first_name) ? $first_name : NULL,
-            'security_users_middle_name' => !empty($middle_name) ? $middle_name : NULL,
-            'security_users_third_name' => !empty($third_name) ? $third_name : NULL,
-            'security_users_last_name' => !empty($last_name) ? $last_name : NULL,
-            'security_users_preferred_name' => !empty($preferred_name) ? $preferred_name : NULL,
-            'security_users_gender' => !empty($gender) ? $gender : NULL,
-            'security_users_date_of_birth' => !empty($dateOfBirth) ? date("d-m-Y", strtotime($dateOfBirth)) : NULL,
-            'security_users_address' => !empty($address) ? $address : NULL,
-            'security_users_postal_code' => !empty($postalCode) ? $postalCode : NULL,
-            'area_administrative_name_birthplace' => !empty($addressArea) ? $addressArea : NULL,
-            'area_administrative_name_address' => !empty($birthplaceArea) ? $birthplaceArea : NULL,
-            'contact_type_name' => !empty($contactType) ? $contactType : NULL,
-            'user_contact_type_value' => !empty($contactValue) ? $contactValue : NULL,
-            'nationality_name' => !empty($nationality) ? $nationality : NULL,
-            'identity_type_name' => !empty($identityType) ? $identityType : NULL,
-            'user_identities_number' => !empty($identityNumber) ? $identityNumber : NULL,
-            'security_user_username' => !empty($username) ? $username : NULL,
-            'institutions_id' => !empty($institution_id) ? $institution_id : NULL,
-            'institutions_code' => !empty($institutionCode) ? $institutionCode : NULL,
-            'institutions_name' => !empty($institutionName) ? $institutionName : NULL,
-            //'institution_staff_id' => !empty($institutionStaffId) ? $institutionStaffId : NULL,
-            'institution_staff_start_date' => !empty($startDate) ? date("d-m-Y", strtotime($startDate)) : NULL,
-            'institution_staff_end_date' => !empty($endDate) ? date("d-m-Y", strtotime($endDate)) : NULL,
-            'institution_positions_position_no'=>!empty($position_no) ? $position_no : NULL,
-            'staff_position_titles_type'=>!empty($class) ? $class : NULL,
-            'staff_position_titles_name'=>!empty($staff_position_titles_name) ? $staff_position_titles_name : NULL,
-            'staff_types_name'=>!empty($staff_types_name) ? $staff_types_name : NULL,
-            'shift_options_name' => !empty($shiftName) ? $shiftName : NULL,
-            'role_name' => ($role == 1) ? 'staff' : NULL
-        ];
-
-        $Webhooks = self::getDynamicTableInstance('Webhook.Webhooks');
-        $Webhooks->triggerShell('staff_create', ['username' => ''], $body);
-
-    }
     //POCOR-7971 end
     public function getInstitutionGpaTab($action = null)
     {
@@ -9796,6 +10028,70 @@ class InstitutionsController extends AppController
             $this->set('user', $user);
             $this->set('pass', $pass);
             $this->render('scanned_data');
+    }
+
+    //POCOR-5208
+    public function InfrastructureAttachments()
+    {
+        $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'Institution.InfrastructureAttachments']);
+    }
+
+    /**
+     * POCOR-9407
+     * Download an attached file for an institution custom field value.
+     *
+     * Looks up the file by `institution_id` and ensures both `file` (BLOB)
+     * and `file_name` exist in the record. If found, it streams the file
+     * back to the browser as a downloadable attachment.
+     * @return \Cake\Http\Response The file download response.
+     * @throws \Cake\Http\Exception\NotFoundException If no file or record is found.
+     */
+    public function downloadFile($id = null)
+    {
+        $this->autoRender = false;
+        if (empty($id)) {
+            throw new NotFoundException(__('Invalid file'));
+        }
+
+        // Load your custom field values table
+        $InstitutionCustomFieldValues = TableRegistry::getTableLocator()->get('InstitutionCustomField.InstitutionCustomFieldValues');
+        $fileRecord = $InstitutionCustomFieldValues->find()
+                        ->where([
+                            'file IS NOT' => null,
+                            'file_name IS NOT' => null,
+                            'institution_id' => $this->getInstitutionID(),
+                        ])->first();
+
+        if (empty($fileRecord) || empty($fileRecord->file_name) || empty($fileRecord->file)) {
+            throw new NotFoundException(__('File not found'));
+        }
+
+        $fileName = $fileRecord->file_name;
+        $fileResource = $fileRecord->file;
+        $this->response = $this->response
+            ->withType(mime_content_type($fileResource))
+            ->withHeader('Content-Disposition', 'attachment; filename="' . $fileName . '"')
+            ->withStringBody(stream_get_contents($fileResource));
+
+        return $this->response;
+    }
+
+    //POCOR-9475
+    public function InfrastructureElectricitiesHistory()
+    {
+        $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'Institution.InfrastructureElectricitiesHistory']);
+    }
+
+    //POCOR-9475
+    public function InfrastructureInternetHistory()
+    {
+        $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'Institution.InfrastructureInternetHistory']);
+    }
+
+    //POCOR-9475
+    public function InfrastructureTelephonesHistory()
+    {
+        $this->ControllerAction->process(['alias' => __FUNCTION__, 'className' => 'Institution.InfrastructureTelephonesHistory']);
     }
 
 }

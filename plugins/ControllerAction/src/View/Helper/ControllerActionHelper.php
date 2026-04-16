@@ -3,6 +3,7 @@ namespace ControllerAction\View\Helper;
 
 use ArrayObject;
 use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\View\Helper;
 use Cake\ORM\Entity;
 use Cake\ORM\TableRegistry;
@@ -280,6 +281,8 @@ class ControllerActionHelper extends Helper
         // For XSS
         $this->escapeHtmlSpecialCharacters($entity);
         $count = 0;
+
+
         foreach ($fields as $field => $attr) {
             $model = $attr['model'];
             $value = $entity->{$field};
@@ -319,9 +322,19 @@ class ControllerActionHelper extends Helper
                     $associatedFound = true;
                 }
             }
+
             if (!$associatedFound) {
                 $value = $this->HtmlField->render($type, 'index', $entity, $attr);
             }
+            // POCOR-9503 start
+            if (empty($value)) {
+                if (isset($attr['value'])) {
+                    $value = $attr['value'];
+                } elseif (isset($attr['attr']['value'])) {
+                    $value = $attr['attr']['value'];
+                }
+            }
+            // POCOR-9503 end
 
             if (!empty($search)) {
                 if (in_array($field, $searchableFields)) {
@@ -336,6 +349,7 @@ class ControllerActionHelper extends Helper
 
             }
         }
+
 
         $model = TableRegistry::getTableLocator()->get($entity->getSource());
         $primaryKeys = $model->getPrimaryKey();
@@ -409,6 +423,7 @@ class ControllerActionHelper extends Helper
                     'value' => !empty($limit) ?  $limit : 0,//POCOR-8677
                     'options' => $pageOptions,
                     'onchange' => "$(this).closest('form').submit()",
+                    'style' => 'margin-bottom: -4px;', //POCOR-9631
                     'templates' => $this->getFormTemplate()
                 ]);
             }
@@ -463,7 +478,7 @@ class ControllerActionHelper extends Helper
                 $options = isset($_fieldAttr['attr']) ? $_fieldAttr['attr'] : array();
 
                 if (is_null($table) && isset($attr['className'])) { // POCOR-9227
-                    $table = TableRegistry::get($attr['className']);
+                    $table = TableRegistry::getTableLocator()->get($attr['className']);
                 }
 
                 // attach event to get labels for fields
@@ -520,10 +535,13 @@ class ControllerActionHelper extends Helper
         }
     }
 
-    public function getViewElements(Entity $data, $fields = [], $exclude = [])
+    public function getViewElements(?Entity $data, $fields = [], $exclude = [])
     {
         //  1. implemented override param for nav_tabs to omit label
         //  2. for case 'element', implemented $elementData for $this->_View->element($element, $elementData)
+        if ($data === null) {
+            return '';
+        }
         $config = $this->_View->get('ControllerAction');
         $_fields = $config['fields'];
 
@@ -607,7 +625,13 @@ class ControllerActionHelper extends Helper
                     //     $_fieldAttr['labelClass'] = $cloneLabel['class'];
                     // }
                 }
-
+                // POCOR-9503 start
+                if(isset($_fieldAttr['value'])){
+                    $data->{$_field} = $_fieldAttr['value'];
+                }elseif (isset($_fieldAttr['attr']['value'])){
+                    $data->{$_field} = $_fieldAttr['attr']['value'];
+                }
+                // POCOR-9503 end
                 // attach event for index columns
                 $method = 'onGet' . Inflector::camelize($_field);
                 $eventKey = 'ControllerAction.Model.' . $method;
@@ -616,6 +640,7 @@ class ControllerActionHelper extends Helper
 
                 $associatedFound = false;
                 if ($event->getResult() || is_int($event->getResult())) {
+
                     $data->{$_field} = $event->getResult();
                 } elseif ($this->endsWith($_field, '_id')) {
                     $associatedObject = '';

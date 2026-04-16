@@ -1,7 +1,15 @@
 <?php
-use Cake\Routing\Router;
+use Cake\Routing\RouteBuilder;
 
-Router::scope('/Alerts', ['plugin' => 'Alert'], function ($routes) {
-	Router::connect('/Alerts', ['plugin' => 'Alert', 'controller' => 'Alerts']);
-	Router::connect('/Alerts/:action/*', ['plugin' => 'Alert', 'controller' => 'Alerts']);
-});
+return function (RouteBuilder $routes) {
+    $routes->scope('/Alerts', ['plugin' => 'Alert'], function (RouteBuilder $routes) {
+    	$routes->connect('/Alerts', ['plugin' => 'Alert', 'controller' => 'Alerts']);
+    	$routes->connect('/Alerts/:action/*', ['plugin' => 'Alert', 'controller' => 'Alerts']);
+    });
+
+    //POCOR-9257: Route /Webhook/* to Alert plugin WebhookController
+    $routes->scope('/Webhook', ['plugin' => 'Alert'], function (RouteBuilder $routes) {
+        $routes->connect('/', ['plugin' => 'Alert', 'controller' => 'Webhook', 'action' => 'WebhookQueue']);
+        $routes->connect('/:action/*', ['plugin' => 'Alert', 'controller' => 'Webhook']);
+    });
+};

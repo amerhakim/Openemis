@@ -10,7 +10,7 @@ use Cake\Collection\Collection;
 use Cake\Core\Configure;
 use Cake\Datasource\Exception\RecordNotFoundException;
 use Cake\Datasource\ResultSetInterface;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\I18n\Date;
 use Cake\I18n\Time;
 use Cake\Log\Log;
@@ -29,7 +29,7 @@ use Cake\Utility\Text;
 use Cake\ORM\Locator\TableLocator;
 use Cake\I18n\FrozenDate;
 use Cake\I18n\FrozenTime;
-
+use Cake\Collection\CollectionInterface;
 
 
 class StaffTable extends ControllerActionTable
@@ -71,6 +71,7 @@ class StaffTable extends ControllerActionTable
         $this->hasMany('StaffRelease', ['className' => 'Institution.StaffRelease', 'foreignKey' => 'previous_institution_staff_id', 'dependent' => true, 'cascadeCallbacks' => true]);
         // $this->hasMany('Contacts', ['className' => 'User.Contacts',        'foreignKey' => 'security_user_id', 'dependent' => true]);
         $this->hasMany('SecondaryStaff', ['className' => 'Institution.InstitutionClassesSecondaryStaff', 'foreignKey' => 'secondary_staff_id', 'dependent' => true, 'cascadeCallbacks' => true]);
+        $this->hasMany('DepartmentStaff', ['className' => 'Institution.DepartmentStaff', 'foreignKey' => 'institution_staff_id', 'dependent' => true, 'cascadeCallbacks' => true]);
 
         $this->addBehavior('Security.SecurityAccess');
         $this->addBehavior('Year', ['start_date' => 'start_year', 'end_date' => 'end_year']);
@@ -80,7 +81,11 @@ class StaffTable extends ControllerActionTable
         $this->addBehavior('User.User');
         $this->addBehavior('User.AdvancedNameSearch');
         $this->addBehavior('AcademicPeriod.AcademicPeriod');
-        $this->addBehavior('User.MoodleCreateUser');
+        //POCOR-9532 start
+        $requestUri = $_SERVER['REQUEST_URI'] ?? '';
+        if (strpos($requestUri, 'ImportStaff') === false) {
+            $this->addBehavior('User.MoodleCreateUser');
+        } //POCOR-9523 end
 
         $this->addBehavior('Excel', [  //POCOR-6898 change Excel to ContactExcel Behaviour
             'excludes' => ['start_year', 'end_year', 'security_group_user_id'],
@@ -183,7 +188,7 @@ class StaffTable extends ControllerActionTable
 
         $this->setDeleteStrategy('restrict');
 
-        $custom_fields = TableRegistry::get($this->customFieldTableName);
+        $custom_fields = TableRegistry::getTableLocator()->get($this->customFieldTableName);
         $bigCustomFieldData = $custom_fields->find('all')->select([
             'custom_field_id' => $custom_fields->aliasfield('id'),
             'custom_field_name' => $custom_fields->aliasfield('name'),
@@ -219,6 +224,15 @@ class StaffTable extends ControllerActionTable
         );
 
         $this->addBehavior('Staff.StaffTab');
+        $this->addBehavior('Configuration.CallWebhook', // POCOR-9403
+            [
+                'entity_create' => 'staff_create',
+                'entity_delete' => 'staff_delete',
+                'entity_update' => 'staff_update',
+                'table_alias' => 'Institution.InstitutionStaff',
+                'contain' => []
+            ]
+        ); // for webhook
     }
 
     public function implementedEvents(): array
@@ -236,7 +250,7 @@ class StaffTable extends ControllerActionTable
     * @ticket POCOR-6749
     */
 
-    public function isAuthorized(Event $event, $scope, $action, $extra)
+    public function isAuthorized(EventInterface $event, $scope, $action, $extra)
     {
         if ($action == 'index' || $action == 'add') {
             // check for the user permission to view here
@@ -245,7 +259,7 @@ class StaffTable extends ControllerActionTable
         }
     }
 
-    public function getSearchableFields(Event $event, ArrayObject $searchableFields)
+    public function getSearchableFields(EventInterface $event, ArrayObject $searchableFields)
     {
         $searchableFields[] = 'staff_id';
         $searchableFields[] = 'openemis_no';
@@ -286,7 +300,7 @@ class StaffTable extends ControllerActionTable
             ->add('start_date', 'ruleInAllPeriod', [
                 'rule' => function ($value, $context) {
                     $checkDate = date('Y-m-d', strtotime($value));
-                    $AcademicPeriods = TableRegistry::get('AcademicPeriod.AcademicPeriods');
+                    $AcademicPeriods = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
                     // check for staff import start date must be within the range of the academic period - POCOR-4576
                     $academicPeriodList = $AcademicPeriods
                         ->find('years')
@@ -321,11 +335,11 @@ class StaffTable extends ControllerActionTable
         return $validator;
     }
 
-    public function onExcelBeforeQuery(Event $event, ArrayObject $settings, Query $query)
+    public function onExcelBeforeQuery(EventInterface $event, ArrayObject $settings, Query $query)
     {
         $institutionId = $this->getInstitutionID();
         $periodId = $this->request->getQuery('academic_period_id');
-        $AcademicPeriods = TableRegistry::get('AcademicPeriod.AcademicPeriods');
+        $AcademicPeriods = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
         $academicPeriodId = $AcademicPeriods->getCurrent();
         if (!$periodId) {
             $periodId = $academicPeriodId;
@@ -423,14 +437,14 @@ class StaffTable extends ControllerActionTable
      * common proc to show related field with id in the index table
      * @param $tableName
      * @param $relatedField
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public static function getRelatedRecord($tableName, $relatedField)
     {
         if (!$relatedField) {
             return null;
         }
-        $Table = TableRegistry::get($tableName);
+        $Table = TableRegistry::getTableLocator()->get($tableName);
         try {
             $related = $Table->get($relatedField);
             return $related->toArray();
@@ -465,7 +479,7 @@ class StaffTable extends ControllerActionTable
      */
     private static function getRelatedOptions($tableName, $order = '`order`', $where = [])
     {
-        $Table = TableRegistry::get($tableName);
+        $Table = TableRegistry::getTableLocator()->get($tableName);
         try {
             $related = $Table->find('list')
                 ->select(['id', 'name'])
@@ -522,9 +536,9 @@ class StaffTable extends ControllerActionTable
 
     private function addStaffContactFields(Query $query)
     {
-        $staff_contacts = TableRegistry::get('UserContacts');
-        $contact_types = TableRegistry::get('User.ContactTypes');
-        $contact_options = TableRegistry::get('User.ContactOptions');
+        $staff_contacts = TableRegistry::getTableLocator()->get('UserContacts');
+        $contact_types = TableRegistry::getTableLocator()->get('User.ContactTypes');
+        $contact_options = TableRegistry::getTableLocator()->get('User.ContactOptions');
         $staff_contacts->getAlias('staff_contacts');
         $contact_types->getAlias('contact_types');
         $contact_options->getAlias('contact_options');
@@ -552,8 +566,8 @@ class StaffTable extends ControllerActionTable
 
     private function addStaffPositionField(Query $query)
     {
-        $positions = TableRegistry::get('Institution.StaffPositionTitles');
-        $institution_positions = TableRegistry::get('Institution.InstitutionPositions');
+        $positions = TableRegistry::getTableLocator()->get('Institution.StaffPositionTitles');
+        $institution_positions = TableRegistry::getTableLocator()->get('Institution.InstitutionPositions');
         $options = array(
             0 => __('Non-Teaching'),
             1 => __('Teaching')
@@ -634,7 +648,7 @@ class StaffTable extends ControllerActionTable
 
     private function addStaffCustomFields(Query $query)
     {
-        $institution_staffs = TableRegistry::get('Institution.InstitutionStaff');
+        $institution_staffs = TableRegistry::getTableLocator()->get('Institution.InstitutionStaff');
         $the_staffs = $institution_staffs
             ->find('all')
             ->select('staff_id')
@@ -645,8 +659,8 @@ class StaffTable extends ControllerActionTable
         if (empty($staff_ids)) {
             return;
         }
-        $custom_field_values = TableRegistry::get('StaffCustomField.StaffCustomFieldValues');
-        $custom_fields = TableRegistry::get('StaffCustomField.StaffCustomFields');
+        $custom_field_values = TableRegistry::getTableLocator()->get('StaffCustomField.StaffCustomFieldValues');
+        $custom_fields = TableRegistry::getTableLocator()->get('StaffCustomField.StaffCustomFields');
         $custom_options = self::getRelatedOptions('StaffCustomField.StaffCustomFieldOptions');
         $customFieldData = $this->customFieldData;
         $custom_values = $custom_field_values->find('all')->select([
@@ -717,18 +731,18 @@ class StaffTable extends ControllerActionTable
         return $query;
     }
 
-    public function onExcelGetFTE(Event $event, Entity $entity)
+    public function onExcelGetFTE(EventInterface $event, Entity $entity)
     {
         return ($entity->FTE * 100) . '%';
     }
 
-    public function onExcelGetPositionTitleTeaching(Event $event, Entity $entity)
+    public function onExcelGetPositionTitleTeaching(EventInterface $event, Entity $entity)
     {
         $yesno = $this->getSelectOptions('general.yesno');
         return (array_key_exists($entity->position_title_teaching, $yesno)) ? $yesno[$entity->position_title_teaching] : '';
     }
 
-    public function onExcelUpdateFields(Event $event, ArrayObject $settings, ArrayObject $fields)
+    public function onExcelUpdateFields(EventInterface $event, ArrayObject $settings, ArrayObject $fields)
     {
         //redeclare fields for sorting purpose.
         $extraField[] = [
@@ -883,7 +897,7 @@ class StaffTable extends ControllerActionTable
          * Get all those custom fields of a student
          * Page: Administartion > System Setup > Custom Fields > Student > Page
          * @author Anand Malvi <anand.malvi@mail.valuecoders.com>
-         * @author Khindol Madraimov <khindol.madraimov@gmail.com>
+         *
          * Ticket: POCOR-6531
          * Ticket: POCOR-7732
          */
@@ -905,7 +919,7 @@ class StaffTable extends ControllerActionTable
         $fields->exchangeArray($extraField);
     }
 
-    public function indexBeforeAction(Event $event, ArrayObject $settings)
+    public function indexBeforeAction(EventInterface $event, ArrayObject $settings)
     {
         $session = $this->Session;
         $institutionId = $this->getInstitutionID();
@@ -979,7 +993,7 @@ class StaffTable extends ControllerActionTable
         }
 
         //POCOR-6248 starts
-        $ConfigItemTable = TableRegistry::get('Configuration.ConfigItems');
+        $ConfigItemTable = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $ConfigItem = $ConfigItemTable
             ->find()
             ->where([
@@ -1069,7 +1083,7 @@ class StaffTable extends ControllerActionTable
 
     public function getIdentityTypeData($value_selection)
     {
-        $IdentityTypes = TableRegistry::get('FieldOption.IdentityTypes');
+        $IdentityTypes = TableRegistry::getTableLocator()->get('FieldOption.IdentityTypes');
         $typesIdentity = $IdentityTypes
             ->find()
             ->select([
@@ -1083,10 +1097,16 @@ class StaffTable extends ControllerActionTable
         return $typesIdentity;
     }
 
-    public function indexBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function indexBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
         $request = $this->request;
         $query->contain(['Positions']);
+
+        //POCOR-9410 -- Only fetch ACTIVE users from security_users
+        $query->where([
+            $this->Users->aliasField('status') => 1
+        ]);
+
 
         $sortList = ['start_date', 'end_date'];
         if (array_key_exists('sortWhitelist', $extra['options'])) {
@@ -1094,7 +1114,7 @@ class StaffTable extends ControllerActionTable
         }
         $extra['options']['sortWhitelist'] = $sortList;
 
-        $AcademicPeriodTable = TableRegistry::get('AcademicPeriod.AcademicPeriods');
+        $AcademicPeriodTable = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
         // Academic Periods
         $periodOptions = $AcademicPeriodTable->getYearList();
 
@@ -1107,7 +1127,7 @@ class StaffTable extends ControllerActionTable
         $session = $request->getSession();
         $institutionId = $this->getInstitutionID();
 
-        $StaffPositionTitles = TableRegistry::get('Institution.StaffPositionTitles');
+        $StaffPositionTitles = TableRegistry::getTableLocator()->get('Institution.StaffPositionTitles');
         $activeStatusId = $this->Workflow->getStepsByModelCode('Institution.InstitutionPositions', 'ACTIVE');
 
         $positionData = $StaffPositionTitles->find('list')
@@ -1172,7 +1192,7 @@ class StaffTable extends ControllerActionTable
         $closedStatus = $this->Workflow->getStepsByModelCode($this->getRegistryAlias(), 'CLOSED');
         $staffPositionProfileStatuses = array_merge($approvedStatus, $closedStatus);
 
-        $StaffPositionProfilesTable = TableRegistry::get('Institution.StaffPositionProfiles');
+        $StaffPositionProfilesTable = TableRegistry::getTableLocator()->get('Institution.StaffPositionProfiles');
         $staffPositionProfilesRecordCount = $StaffPositionProfilesTable->find()
             ->where([
                 $StaffPositionProfilesTable->aliasField('institution_id') => $institutionId,
@@ -1180,7 +1200,7 @@ class StaffTable extends ControllerActionTable
             ])
             ->count();
 
-        $InstitutionStaffTransfersTable = TableRegistry::get('Institution.InstitutionStaffTransfers');
+        $InstitutionStaffTransfersTable = TableRegistry::getTableLocator()->get('Institution.InstitutionStaffTransfers');
         $staffTransferInRecord = $InstitutionStaffTransfersTable
             ->find('InstitutionStaffTransferIn', ['institution_id' => $institutionId, 'pending_records' => true])
             ->count();
@@ -1194,9 +1214,9 @@ class StaffTable extends ControllerActionTable
         $statusOptions[self::PENDING_TRANSFEROUT] = __('Pending Transfer Out') . ' - ' . $staffTransferOutRecord;
 
         // Display Staff Release if staff release records
-        $ConfigStaffReleaseTable = TableRegistry::get('Configuration.ConfigStaffReleases');
+        $ConfigStaffReleaseTable = TableRegistry::getTableLocator()->get('Configuration.ConfigStaffReleases');
 
-        $InstitutionStaffReleasesTable = TableRegistry::get('Institution.InstitutionStaffReleases');
+        $InstitutionStaffReleasesTable = TableRegistry::getTableLocator()->get('Institution.InstitutionStaffReleases');
         $staffReleaseInRecord = $InstitutionStaffReleasesTable
             ->find('InstitutionStaffReleaseIn', ['institution_id' => $institutionId, 'pending_records' => true])
             ->count();
@@ -1238,9 +1258,9 @@ class StaffTable extends ControllerActionTable
             }
         }//PCOOR-7115 ends
         //POCOR-6248 starts
-        $IdentityTypes = TableRegistry::get('FieldOption.IdentityTypes');
-        $UserIdentities = TableRegistry::get('User.Identities');
-        $ConfigItemTable = TableRegistry::get('Configuration.ConfigItems');
+        $IdentityTypes = TableRegistry::getTableLocator()->get('FieldOption.IdentityTypes');
+        $UserIdentities = TableRegistry::getTableLocator()->get('User.Identities');
+        $ConfigItemTable = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
         $ConfigItem = $ConfigItemTable
             ->find()
             ->where([
@@ -1331,12 +1351,12 @@ class StaffTable extends ControllerActionTable
         $query->group([$this->aliasField('id')]); // POCOR-7899
     }
 
-    public function indexAfterAction(Event $event, Query $query, ResultSet $resultSet, ArrayObject $extra)
+    public function indexAfterAction(EventInterface $event, Query $query, ResultSet $resultSet, ArrayObject $extra)
     {
         $this->dashboardQuery = clone $query;
     }
 
-    public function viewAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+    public function viewAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
         $queryString = $this->getQueryString();
         $institutionId = $this->getQueryString('institution_id');
@@ -1365,19 +1385,26 @@ class StaffTable extends ControllerActionTable
 
     private function setupTabElements($entity)
     {
-        $options = [
-            'userRole' => 'Staff',
-            'action' => $this->action,
-            'id' => $entity->id,
-            'user_id' => $entity->staff_id
-        ];
-        $tabElements = $this->getCareerTabElements($options);
+        if($this->action == 'view'){
+            $url = $this->url('view');
+        }
+        else{
+            $options = [
+                'userRole' => 'Staff',
+                'action' => $this->action,
+                'id' => $entity->id,
+                'user_id' => $entity->staff_id,
+                'staff_id' => $entity->staff_id,
+                'institution_id' => $entity->institution_id
+            ];
+            $tabElements = $this->getCareerTabElements($options);
 
-        $this->controller->set('tabElements', $tabElements);
-        $this->controller->set('selectedAction', 'Positions');
+            $this->controller->set('tabElements', $tabElements);
+            $this->controller->set('selectedAction', 'Positions');
+        }
     }
 
-    public function onGetFormButtons(Event $event, ArrayObject $buttons)
+    public function onGetFormButtons(EventInterface $event, ArrayObject $buttons)
     {
         if ($this->action == 'add') {
             $buttons[0]['name'] = '<i class="fa kd-add"></i> ' . __('Create New');
@@ -1385,7 +1412,7 @@ class StaffTable extends ControllerActionTable
         }
     }
 
-    public function beforeSave(Event $event, Entity $entity, ArrayObject $options)
+    public function beforeSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
 
         if (!$entity->isNew() && $entity->getDirty('FTE')) {
@@ -1415,7 +1442,7 @@ class StaffTable extends ControllerActionTable
 
     }
 
-    public function afterSave(Event $event, Entity $entity, ArrayObject $options)
+    public function afterSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         $institutionPositionId = $entity->institution_position_id;
         $staffId = $entity->staff_id;
@@ -1477,8 +1504,8 @@ class StaffTable extends ControllerActionTable
         }
 
         $listeners = [
-            TableRegistry::get('Institution.InstitutionSubjectStaff'),
-            TableRegistry::get('Institution.StaffUser')
+            TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStaff'),
+            TableRegistry::getTableLocator()->get('Institution.StaffUser')
         ];
         $this->dispatchEventToModels('Model.Staff.afterSave', [$entity], $this, $listeners);
     }
@@ -1489,8 +1516,8 @@ class StaffTable extends ControllerActionTable
         $positionEntity = null;
         if (empty($staffEntity->security_group_user_id)) {
             // every staff record in school will be linked to a security role record in security_group_users
-            $SecurityRoles = TableRegistry::get('Security.SecurityRoles');
-            $SecurityGroupUsersTable = TableRegistry::get('Security.SecurityGroupUsers');
+            $SecurityRoles = TableRegistry::getTableLocator()->get('Security.SecurityRoles');
+            $SecurityGroupUsersTable = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
             $homeroomSecurityRoleId = $SecurityRoles->getHomeroomRoleId();
             $securityGroupUserId = $staffEntity->security_group_user_id;
 
@@ -1507,7 +1534,7 @@ class StaffTable extends ControllerActionTable
             // POCOR-7870 commented out redundant checks
             // $isHomeroomRole = !empty($positionEntity) && $positionEntity->is_homeroom; //POCOR-7257
             //POCOR-7309 starts
-//            $InstitutionStaffTbl = TableRegistry::get('institution_staff');
+//            $InstitutionStaffTbl = TableRegistry::getTableLocator()->get('institution_staff');
 //            $InstitutionStaffEntity = $InstitutionStaffTbl->find()
 //                ->where([
 //                    $InstitutionStaffTbl->aliasField('institution_id') => $staffEntity->staff_id,
@@ -1563,8 +1590,8 @@ class StaffTable extends ControllerActionTable
 
     public function removeStaffRole($staffEntity)
     {
-        $SecurityRoles = TableRegistry::get('Security.SecurityRoles');
-        $SecurityGroupUsersTable = TableRegistry::get('Security.SecurityGroupUsers');
+        $SecurityRoles = TableRegistry::getTableLocator()->get('Security.SecurityRoles');
+        $SecurityGroupUsersTable = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
         $homeroomSecurityRoleId = $SecurityRoles->getHomeroomRoleId();
         $securityGroupUserId = $staffEntity->security_group_user_id;
 
@@ -1593,7 +1620,7 @@ class StaffTable extends ControllerActionTable
             }
         }
         *///POCOR-7238 Starts
-        $InstitutionStaffTbl = TableRegistry::get('Institution.InstitutionStaff');
+        $InstitutionStaffTbl = TableRegistry::getTableLocator()->get('Institution.InstitutionStaff');
         $InstitutionStaffEntity = []; //
         if ($securityGroupUserId) { //
             $InstitutionStaffEntity = $InstitutionStaffTbl->find()
@@ -1617,7 +1644,7 @@ class StaffTable extends ControllerActionTable
             if ($staffEntity->is_homeroom == 1) {
                 $securityGroupId = $positionEntity->institution->security_group_id;
                 if (!empty($positionEntity)) {
-                    $SecurityGroupUserTbl = TableRegistry::get('Security.SecurityGroupUsers');
+                    $SecurityGroupUserTbl = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
                     $conditions = [
                         $SecurityGroupUserTbl->aliasField('security_group_id') => $securityGroupId,
                         $SecurityGroupUserTbl->aliasField('security_user_id') => $staffEntity->staff_id,
@@ -1644,7 +1671,7 @@ class StaffTable extends ControllerActionTable
 
             $securityGroupId = $positionEntity->institution->security_group_id;
             if (!empty($positionEntity) && ($staffEntity->is_homeroom == 1)) {
-                $SecurityGroupUserTbl = TableRegistry::get('Security.SecurityGroupUsers');
+                $SecurityGroupUserTbl = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
                 $homeroom_conditions = [
                     $SecurityGroupUserTbl->aliasField('security_group_id') => $securityGroupId,
                     $SecurityGroupUserTbl->aliasField('security_user_id') => $staffEntity->staff_id,
@@ -1660,7 +1687,7 @@ class StaffTable extends ControllerActionTable
         }//POCOR-7238 Ends
     }
 
-    public function onUpdateActionButtons(Event $event, Entity $entity, array $buttons)
+    public function onUpdateActionButtons(EventInterface $event, Entity $entity, array $buttons)
     {
         $queryString = $this->getQueryString();
         $encodedQueryString = $this->paramsEncode($queryString);
@@ -1691,20 +1718,33 @@ class StaffTable extends ControllerActionTable
                 $institutionId = $this->paramsEncode(['id' => $entity->institution->id]);
                 $userId = $entity->_matchingData['Users']->id;
 
+                //POCOR-3128[START]
                 $icon = '<i class="fa fa-history"></i>';
+                // $url = [
+                //     'plugin' => 'Institution',
+                //     'institutionId' => $institutionId,
+                //     'controller' => 'StaffHistories',
+                //     'action' => 'index'
+                // ];
                 $url = [
                     'plugin' => 'Institution',
-                    'institutionId' => $institutionId,
-                    'controller' => 'StaffHistories',
-                    'action' => 'index'
+                    'institution_id' => $institutionId,
+                    //'controller' => 'StudentHistories',
+                    //'action' => 'index',
+                    'controller' => 'Institutions',//POCOR-8333
+                    'action' => 'StaffHistories',//POCOR-8333
+                    '0' => 'index',//POCOR-8333
+                    '1' => $encodedQueryString
                 ];
 
                 $buttons['history'] = $buttons['view'];
                 $buttons['history']['label'] = $icon . __('History');
                 $buttons['history']['url'] = $this->ControllerAction->setQueryString($url, [
                     'security_user_id' => $userId,
-                    'user_type' => 'Staff'
+                    'user_type' => 'Staff',
+                    'institution_id' => $entity->institution->id
                 ]);
+                //POCOR-3128[END]
             }
             // end POCOR-3125 history button permission
         }
@@ -1726,7 +1766,7 @@ class StaffTable extends ControllerActionTable
         return $buttons;
     }
 
-    public function onGetStaffId(Event $event, Entity $entity)
+    public function onGetStaffId(EventInterface $event, Entity $entity)
     {
         $value = '';
         if ($entity->has('user')) {
@@ -1737,7 +1777,7 @@ class StaffTable extends ControllerActionTable
         return $value;
     }
 
-    public function onGetIsHomeroom(Event $event, Entity $entity)
+    public function onGetIsHomeroom(EventInterface $event, Entity $entity)
     {
         $home = ($entity->is_homeroom) ? __('Yes') : __('No');
         return $home;
@@ -1745,7 +1785,7 @@ class StaffTable extends ControllerActionTable
 
     // Function used by the Mini-Dashboard (Institution Staff)
 
-    public function onGetPositionType(Event $event, Entity $entity)
+    public function onGetPositionType(EventInterface $event, Entity $entity)
     {
         $options = $this->getSelectOptions('Position.types');
         $value = $options['FULL_TIME'];
@@ -1757,7 +1797,7 @@ class StaffTable extends ControllerActionTable
 
     // Function used by the Dashboard (For Institution Dashboard and Home Page)
 
-    public function onGetFTE(Event $event, Entity $entity)
+    public function onGetFTE(EventInterface $event, Entity $entity)
     {
         $value = '100%';
         if ($entity->FTE < 1) {
@@ -1768,7 +1808,7 @@ class StaffTable extends ControllerActionTable
 
     // Function used by the Dashboard (For Institution Dashboard and Home Page)
 
-    public function afterAction(Event $event, ArrayObject $extra)
+    public function afterAction(EventInterface $event, ArrayObject $extra)
     {
         $this->field('staff_type_id', ['type' => 'select', 'visible' => ['index' => false, 'view' => true, 'edit' => true]]);
         $this->field('staff_status_id', ['type' => 'select']);
@@ -1807,7 +1847,7 @@ class StaffTable extends ControllerActionTable
             );
 
             // Get Staff Licenses
-            $table = TableRegistry::get('Staff.Licenses');
+            $table = TableRegistry::getTableLocator()->get('Staff.Licenses');
             // Revisit here in awhile
             $InstitutionArray[__('Licenses')] = $table->getDonutChart(
                 'institution_staff_licenses',
@@ -1820,7 +1860,7 @@ class StaffTable extends ControllerActionTable
             $indexDashboard = 'dashboard';
 
             if (!$this->isAdvancedSearchEnabled()) { //function to determine whether dashboard should be shown or not
-                $AcademicPeriod = TableRegistry::get('AcademicPeriod.AcademicPeriods');
+                $AcademicPeriod = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
                 $currentYearId = $AcademicPeriod->getCurrent();
                 $periodId = $this->request->getQuery['academic_period_id'];
                 if ($currentYearId == $periodId) {
@@ -1855,7 +1895,7 @@ class StaffTable extends ControllerActionTable
 
     // For Dashboard (Institution Dashboard and Home Page)
 
-    public function viewBeforeAction(Event $event)
+    public function viewBeforeAction(EventInterface $event)
     {
         if ($this->Session->read('Institution.StaffPositionProfiles.addSuccessful')) {
             $this->Alert->success('StaffPositionProfiles.request');
@@ -1869,7 +1909,7 @@ class StaffTable extends ControllerActionTable
         $this->fields['FTE']['order'] = $i++;
     }
 
-    public function beforeAction(Event $event, ArrayObject $extra)
+    public function beforeAction(EventInterface $event, ArrayObject $extra)
     {
         //POCOR-8334-START
         $institutionId = $this->getInstitutionID();
@@ -1891,12 +1931,12 @@ class StaffTable extends ControllerActionTable
      **
      ******************************************************************************************************************/
 
-    public function editBeforeQuery(Event $event, Query $query)
+    public function editBeforeQuery(EventInterface $event, Query $query)
     {
         $query->contain(['Users', 'Positions', 'StaffTypes', 'StaffStatuses']);
     }
 
-    public function editAfterAction(Event $event, Entity $entity)
+    public function editAfterAction(EventInterface $event, Entity $entity)
     {
         $this->field('staff_id', [
             'type' => 'readonly',
@@ -1927,7 +1967,7 @@ class StaffTable extends ControllerActionTable
         $this->setupTabElements($entity);
     }
 
-    public function deleteOnInitialize(Event $event, Entity $entity, Query $query, ArrayObject $extra)
+    public function deleteOnInitialize(EventInterface $event, Entity $entity, Query $query, ArrayObject $extra)
     {
         // populate 'to be deleted' field
         $staff = $this->Users->get($entity->staff_id);
@@ -1936,7 +1976,7 @@ class StaffTable extends ControllerActionTable
         $extra['excludedModels'] = [$this->StaffPositionProfiles->getAlias(), $this->StaffTransferOut->getAlias(), $this->StaffRelease->getAlias()];
 
         // staff transfer out
-        $InstitutionStaffTransfers = TableRegistry::get('Institution.InstitutionStaffTransfers');
+        $InstitutionStaffTransfers = TableRegistry::getTableLocator()->get('Institution.InstitutionStaffTransfers');
         $doneStatus = $InstitutionStaffTransfers::DONE;
 
         $transferOutRecordsCount = $InstitutionStaffTransfers->find()
@@ -1951,7 +1991,7 @@ class StaffTable extends ControllerActionTable
         $extra['associatedRecords'][] = ['model' => 'StaffTransferOut', 'count' => $transferOutRecordsCount];
 
         // staff release out
-        $InstitutionStaffReleases = TableRegistry::get('Institution.InstitutionStaffReleases');
+        $InstitutionStaffReleases = TableRegistry::getTableLocator()->get('Institution.InstitutionStaffReleases');
         $releaseDoneStatus = $InstitutionStaffReleases::DONE;
 
         $releaseOutRecordsCount = $InstitutionStaffReleases->find()
@@ -1981,7 +2021,7 @@ class StaffTable extends ControllerActionTable
         }
 
         foreach ($associationArray as $tableName => $model) {
-            $Table = TableRegistry::get($tableName);
+            $Table = TableRegistry::getTableLocator()->get($tableName);
             $recordsCount = $Table->find()
                 ->where([
                     $Table->aliasField('staff_id') => $entity->staff_id,
@@ -1993,10 +2033,10 @@ class StaffTable extends ControllerActionTable
     }
 
     /**
-     * @param Event $event
+     * @param EventInterface $event
      * @param Entity $entity
      */
-    public function beforeDelete(Event $event, Entity $entity)
+    public function beforeDelete(EventInterface $event, Entity $entity)
     {
         $staff_id = !empty($entity->staff_id) ? $entity->staff_id : NULL;
         $institution_id = !empty($entity->institution_id) ? $entity->institution_id : 0;
@@ -2023,7 +2063,7 @@ class StaffTable extends ControllerActionTable
         $institutionId = $entity->institution_id ?? 0;
         $staffId = $entity->staff_id ?? 0;
         if ($institutionId && $staffId) {
-            $InstitutionStaffTransfers = TableRegistry::get('Institution.InstitutionStaffTransfers');
+            $InstitutionStaffTransfers = TableRegistry::getTableLocator()->get('Institution.InstitutionStaffTransfers');
             $doneStatus = $InstitutionStaffTransfers::DONE;
 
             $transferOutRecordsCount = $InstitutionStaffTransfers->find()
@@ -2037,7 +2077,7 @@ class StaffTable extends ControllerActionTable
                 ->count();
 
             $checkAllRecords['associatedRecords'][] = ['model' => 'StaffTransferOut', 'count' => $transferOutRecordsCount];
-            $InstitutionStaffReleases = TableRegistry::get('Institution.InstitutionStaffReleases');
+            $InstitutionStaffReleases = TableRegistry::getTableLocator()->get('Institution.InstitutionStaffReleases');
 
             $releaseDoneStatus = $InstitutionStaffReleases::DONE;
             $releaseOutRecordsCount = $InstitutionStaffReleases->find()
@@ -2068,7 +2108,7 @@ class StaffTable extends ControllerActionTable
             }
 
             foreach ($associationArray as $tableName => $model) {
-                $Table = TableRegistry::get($tableName);
+                $Table = TableRegistry::getTableLocator()->get($tableName);
                 $recordsCount = $Table->find()
                     ->where([
                         $Table->aliasField('staff_id') => $entity->staff_id,
@@ -2136,7 +2176,7 @@ class StaffTable extends ControllerActionTable
 
 
             if ($institution_id == 0) {
-                $tableToClean = TableRegistry::get($table_name);
+                $tableToClean = TableRegistry::getTableLocator()->get($table_name);
                 $where = [
                     $tableToClean->aliasField($field_name) => $user_id
 
@@ -2168,8 +2208,8 @@ class StaffTable extends ControllerActionTable
      */
     private function deleteFromInstitutionStaffShifts($user_id, $table_name, $field_name, $institution_id)
     {
-        $tableToClean = TableRegistry::get($table_name);
-        $Shifts = TableRegistry::get('institution_shifts');
+        $tableToClean = TableRegistry::getTableLocator()->get($table_name);
+        $Shifts = TableRegistry::getTableLocator()->get('institution_shifts');
         $allShifts = $Shifts
             ->find('all')
             ->select('id')
@@ -2190,11 +2230,11 @@ class StaffTable extends ControllerActionTable
     * @ticket POCOR-6800
     */
 
-    public function afterDelete(Event $event, Entity $entity, ArrayObject $options)
+    public function afterDelete(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         $broadcaster = $this;
         $listeners = [
-            TableRegistry::get('Institution.StaffLeave')    // Staff Leave associated to institution must be deleted.
+            TableRegistry::getTableLocator()->get('Institution.StaffLeave')    // Staff Leave associated to institution must be deleted.
         ];
         $this->dispatchEventToModels('Model.InstitutionStaff.afterDelete', [$entity], $broadcaster, $listeners);
 
@@ -2207,7 +2247,7 @@ class StaffTable extends ControllerActionTable
         $startDate = (!empty($entity->start_date)) ? $entity->start_date->format('Y-m-d') : null;
         $endDate = (!empty($entity->end_date)) ? $entity->end_date->format('Y-m-d') : null;
 
-        $InstitutionClasses = TableRegistry::get('Institution.InstitutionClasses');
+        $InstitutionClasses = TableRegistry::getTableLocator()->get('Institution.InstitutionClasses');
 
         // Deleting a staff-to-position record in a school removes all records related to the staff in the school (i.e. remove him from classes/subjects) falling between end date and start date of his assignment in the position.
         $classesInPosition = $InstitutionClasses->find()
@@ -2239,7 +2279,7 @@ class StaffTable extends ControllerActionTable
         // delete the staff from subjects
         // find subjects that matched the start-end date then delete from subject_staff that matches staff id and subjects returned from previous
 
-        $InstitutionSubjects = TableRegistry::get('Institution.InstitutionSubjects');
+        $InstitutionSubjects = TableRegistry::getTableLocator()->get('Institution.InstitutionSubjects');
         $subjectsDuringStaffPeriod = $InstitutionSubjects->find()
             ->where([$InstitutionSubjects->aliasField('institution_id') => $institutionId])
             ->matching('AcademicPeriods', function ($q) use ($startDate, $endDate) {
@@ -2260,7 +2300,7 @@ class StaffTable extends ControllerActionTable
         }
 
         // Staff behavior associated to institution must be deleted.
-        $StaffBehaviours = TableRegistry::get('Institution.StaffBehaviours');
+        $StaffBehaviours = TableRegistry::getTableLocator()->get('Institution.StaffBehaviours');
         $staffBehavioursData = $StaffBehaviours->find()
             ->where([
                 $StaffBehaviours->aliasField('staff_id') => $entity->staff_id,
@@ -2273,7 +2313,7 @@ class StaffTable extends ControllerActionTable
 
         // Rubrics related to staff must be deleted. (institution_site_quality_rubrics)
         // association cascade deletes institution_site_quality_rubric_answers
-        $InstitutionRubrics = TableRegistry::get('Institution.InstitutionRubrics');
+        $InstitutionRubrics = TableRegistry::getTableLocator()->get('Institution.InstitutionRubrics');
         $institutionRubricsQuery = $InstitutionRubrics->find()
             ->where([
                 $InstitutionRubrics->aliasField('staff_id') => $entity->staff_id,
@@ -2284,7 +2324,7 @@ class StaffTable extends ControllerActionTable
         }
 
         if (!empty($subjectIdsDuringStaffPeriod)) {
-            $InstitutionSubjectStaff = TableRegistry::get('Institution.InstitutionSubjectStaff');
+            $InstitutionSubjectStaff = TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStaff');
             $InstitutionSubjectStaff->deleteAll([
                 $InstitutionSubjectStaff->aliasField('staff_id') => $staffId,
                 $InstitutionSubjectStaff->aliasField('institution_subject_id') . ' IN ' => $subjectIdsDuringStaffPeriod
@@ -2299,20 +2339,6 @@ class StaffTable extends ControllerActionTable
             Log::write('error', __METHOD__ . ': ' . $this->Institutions->getAlias() . ' primary key not found (' . $institutionId . ')');
         }
 
-        $body = array();
-
-        $body = [
-            'institution_staff_id' => !empty($entity->staff_id) ? $entity->staff_id : NULL,
-            'institution_id' => !empty($entity->institution_id) ? $entity->institution_id : NULL,
-        ];
-
-        if (isset($this->action) && $this->action == 'remove') { //POCOR-7083
-            $Webhooks = TableRegistry::get('Webhook.Webhooks');
-            if ($this->Auth->user()) {
-                $username = $this->Auth->user()['username'];
-                $Webhooks->triggerShell('staff_delete', ['username' => $username], $body);
-            }
-        }
     }
 
     /*
@@ -2413,7 +2439,7 @@ class StaffTable extends ControllerActionTable
             $_conditions[$this->getAlias() . '.' . $key] = $value;
         }
 
-        $AcademicPeriod = TableRegistry::get('AcademicPeriod.AcademicPeriods');
+        $AcademicPeriod = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
         $currentYearId = $AcademicPeriod->getCurrent();
         if (!empty($currentYearId)) {
             $currentYear = $AcademicPeriod->get($currentYearId, ['fields' => 'name'])->name;
@@ -2500,7 +2526,7 @@ class StaffTable extends ControllerActionTable
             $_conditions[$this->getAlias() . '.' . $key] = $value;
         }
 
-        $AcademicPeriod = TableRegistry::get('AcademicPeriod.AcademicPeriods');
+        $AcademicPeriod = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
         $currentYearId = $AcademicPeriod->getCurrent();
         if (!empty($currentYearId)) {
             $currentYear = $AcademicPeriod->get($currentYearId, ['fields' => 'name'])->name;
@@ -2660,7 +2686,7 @@ class StaffTable extends ControllerActionTable
     /*
     * Function to get number of staff attendance for the given institution dashboard
     *  (for highcharts)
-    * @author Anubhav Jain <anubhav.jain@mail.valuecoders.com>, Khindol Madraimov <khindol.madraimov@gmail.com>
+    * @author Anubhav Jain <anubhav.jain@mail.valuecoders.com>
     * @return array
     * @ticket POCOR-8007
     * @ticket POCOR-9111
@@ -2726,44 +2752,44 @@ class StaffTable extends ControllerActionTable
                     $row->present = $attendance ? 1 : 0;
                     $row->late = 0;
 
-                    if ($attendance) {
-                        $staffTimeIn = FrozenTime::parse($attendance->time_in)->format('H:i:s');
-
-                        $StaffShifts = TableRegistry::getTableLocator()->get('Institution.InstitutionStaffShifts');
-                        $InstitutionShifts = TableRegistry::getTableLocator()->get('Institution.InstitutionShifts');
-
-                        $shiftMappings = $StaffShifts->find()
-                            ->where(['staff_id' => $staffId])
-                            ->toArray();
-
-                        if (!empty($shiftMappings)) {
-                            foreach ($shiftMappings as $shiftMap) {
-                                $shift = $InstitutionShifts->get($shiftMap->shift_id);
-                                $shiftStart = FrozenTime::parse($shift->start_time)->format('H:i:s');
-
-                                if ($staffTimeIn > $shiftStart) {
-                                    $row->late = 1;
-                                    break;
-                                }
-                            }
-                        } else {
-                            $defaultShift = $InstitutionShifts->find()
-                                ->select(['start_time' => 'MIN(InstitutionShifts.start_time)'])
-                                ->where([
-                                    'institution_id' => $institutionId,
-                                    'academic_period_id' => $currentYearId
-                                ])
-                                ->first();
-
-                            if ($defaultShift) {
-                                $defaultStartTime = FrozenTime::parse($defaultShift->start_time)->format('H:i:s');
-
-                                if ($staffTimeIn > $defaultStartTime) {
-                                    $row->late = 1;
-                                }
-                            }
-                        }
-                    }
+//                    if ($attendance) {
+//                        $staffTimeIn = FrozenTime::parse($attendance->time_in)->format('H:i:s');
+//
+//                        $StaffShifts = TableRegistry::getTableLocator()->get('Institution.InstitutionStaffShifts');
+//                        $InstitutionShifts = TableRegistry::getTableLocator()->get('Institution.InstitutionShifts');
+//
+//                        $shiftMappings = $StaffShifts->find()
+//                            ->where(['staff_id' => $staffId])
+//                            ->toArray();
+//
+//                        if (!empty($shiftMappings)) {
+//                            foreach ($shiftMappings as $shiftMap) {
+//                                $shift = $InstitutionShifts->get($shiftMap->shift_id);
+//                                $shiftStart = FrozenTime::parse($shift->start_time)->format('H:i:s');
+//
+//                                if ($staffTimeIn > $shiftStart) {
+//                                    $row->late = 1;
+//                                    break;
+//                                }
+//                            }
+//                        } else {
+//                            $defaultShift = $InstitutionShifts->find()
+//                                ->select(['start_time' => 'MIN(InstitutionShifts.start_time)'])
+//                                ->where([
+//                                    'institution_id' => $institutionId,
+//                                    'academic_period_id' => $currentYearId
+//                                ])
+//                                ->first();
+//
+//                            if ($defaultShift) {
+//                                $defaultStartTime = FrozenTime::parse($defaultShift->start_time)->format('H:i:s');
+//
+//                                if ($staffTimeIn > $defaultStartTime) {
+//                                    $row->late = 1;
+//                                }
+//                            }
+//                        }
+//                    }
 
                     $StaffLeave = TableRegistry::getTableLocator()->get('Institution.StaffLeave');
                     $onLeave = $StaffLeave->find()
@@ -2911,7 +2937,7 @@ class StaffTable extends ControllerActionTable
         $isHomeroom = (array_key_exists('isHomeroom', $options)) ? $options['isHomeroom'] : null;
 
         if (!is_null($academicPeriodId)) {
-            $AcademicPeriods = TableRegistry::get('AcademicPeriod.AcademicPeriods');
+            $AcademicPeriods = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
             $academicPeriodData = $AcademicPeriods->find()
                 ->select([
                     $AcademicPeriods->aliasField('start_date'), $AcademicPeriods->aliasField('end_date')
@@ -2992,11 +3018,12 @@ class StaffTable extends ControllerActionTable
 
     public function findSubjectStaffOptions(Query $query, array $options)
     {
-        $institutionId = $options['institution_id'];
-        $academicPeriodId = $options['academic_period_id'];
+        $institutionId     = $options['institution_id'];
+        $academicPeriodId  = $options['academic_period_id'] ?? null;
+        $type  = $options['type'] ?? 1;
 
-        return $query
-            ->find('all')
+        // Base query
+        $query = $query
             ->select([
                 $this->aliasField('id'),
                 'Users.id',
@@ -3007,40 +3034,167 @@ class StaffTable extends ControllerActionTable
                 'Users.last_name',
                 'Users.preferred_name'
             ])
-            ->find('byInstitution', ['Institutions.id' => $institutionId])
-            ->find('byPositions', ['Institutions.id' => $institutionId, 'type' => 1])
-            ->find('AcademicPeriod', ['academic_period_id' => $academicPeriodId])
+            ->find('byInstitution', [
+                'Institutions.id' => $institutionId
+            ])
             ->contain(['Users'])
             ->where([
                 $this->aliasField('institution_position_id'),
-                'OR' => [ //check teacher end date
-                    [$this->aliasField('end_date') . ' > ' => Time::now()],
+                'OR' => [
+                    [$this->aliasField('end_date') . ' >' => Time::now()],
                     [$this->aliasField('end_date') . ' IS NULL']
                 ]
             ])
-            ->order([
-                $this->Users->aliasField('first_name')
-            ])
+            ->order([$this->Users->aliasField('first_name')]);
+
+        // Only apply the AcademicPeriod finder if we actually have a period ID
+        if ($academicPeriodId !== null) {
+            $query = $query->find('AcademicPeriod', [
+                'academic_period_id' => $academicPeriodId
+            ]);
+        }
+
+        if ($type >= 0) {
+            $query = $query->find('byPositions', [
+                'Institutions.id' => $institutionId,
+                'type'            => $type
+            ]);
+        }
+
+        return $query
+            ->find('all') // you can drop this if your custom finder already starts from 'all'
             ->formatResults(function ($results) {
-                $returnArr = [];
-                foreach ($results as $result) {
-                    if ($result->has('user')) {
-                        $returnArr[] = ['id' => $result->user->id, 'name' => $result->user->name_with_id];
+                $return = [];
+                foreach ($results as $entity) {
+                    if ($entity->has('user')) {
+                        $return[] = [
+                            'id'   => $entity->user->id,
+                            'name' => $entity->user->name_with_id
+                        ];
                     }
                 }
-                return $returnArr;
+                return $return;
             });
     }
+
+    /**
+     * Find all staff in an institution who are NOT assigned to a given department or are managers.
+     *
+     * @param \Cake\ORM\Query $query
+     * @param array $options Must contain:
+     * - 'institution_id' (int): ID of the institution
+     * - 'department_id'  (int): ID of the department to exclude
+     * - 'target'  (string): 'unassigned' or 'manager' (default 'unassigned')
+     * @return \Cake\ORM\Query
+     */
+    public function findStaffForDepartment(Query $query, array $options)
+    {
+        $institutionId = $options['institution_id'];
+        $departmentId  = $options['department_id'];
+        $target        = $options['target'] ?? 'unassigned';
+
+        $query = $query
+            ->where([
+                'Staff.institution_id' => $institutionId,
+                'OR' => [
+                    ['Staff.end_date >'   => Time::now()],
+                    ['Staff.end_date IS'  => null],
+                ],
+            ])
+            ->contain([
+                'Users.Genders',
+                'StaffStatuses'
+            ]);
+        switch ($target) {
+            case 'unassigned':
+                $query = $this->_filterUnassignedStaff($query, $departmentId);
+                break;
+            case 'manager':
+                $query = $this->_filterManagerStaff($query, $departmentId); // Assuming you'll implement this
+                break;
+            // Add more cases as needed
+        }
+
+        return $this->_formatStaffResults($query, $departmentId);
+    }
+
+    /**
+     * Applies filters for unassigned staff based on multiple assignment allowance.
+     *
+     * @param \Cake\ORM\Query $query
+     * @param int $departmentId
+     * @return \Cake\ORM\Query
+     */
+    protected function _filterUnassignedStaff(Query $query, int $departmentId): Query
+    {
+        // load the config once
+        $ConfigItems = TableRegistry::getTableLocator()->get('Configuration.ConfigItems');
+        $allowMultiple = $ConfigItems->value('AssigningStafftoMultipleDepartments');
+        if ($allowMultiple == 'Disable') {
+            // filter out anyone in DepartmentStaff *at all*
+            $query = $query->notMatching('DepartmentStaff');
+        } else {
+            // only filter out those already in *this* department
+            $query = $query->notMatching('DepartmentStaff', function (Query $q) use ($departmentId) {
+                return $q->where([
+                    'DepartmentStaff.institution_department_id' => $departmentId
+                ]);
+            });
+        }
+        return $query;
+    }
+
+    /**
+     * Applies filters for manager staff (placeholder).
+     *
+     * @param \Cake\ORM\Query $query
+     * @param int $departmentId
+     * @return \Cake\ORM\Query
+     */
+    protected function _filterManagerStaff(Query $query, int $departmentId): Query
+    {
+        // Implement manager-specific filtering logic here
+        // For example:
+        // $query->where(['Staff.is_manager' => true]);
+        return $query;
+    }
+
+    /**
+     * Formats the staff query results.
+     *
+     * @param \Cake\ORM\Query $query
+     * @param int $departmentId
+     * @return \Cake\ORM\Query
+     */
+    protected function _formatStaffResults(Query $query, int $departmentId): Query
+    {
+        return $query->formatResults(function (CollectionInterface $results) use ($departmentId) {
+            return $results->map(function ($staff) use ($departmentId) {
+                return [
+                    'openemis_no'        => $staff->user->openemis_no,
+                    'name'               => $staff->user->name,
+                    'staff_status_name'  => $staff->staff_status->name,
+                    'gender_name'        => $staff->user->gender->name,
+                    'security_user_id'   => $staff->user->id,
+                    'encodedVar'         => base64_encode(json_encode([
+                        'institution_staff_id'       => $staff->id,
+                        'institution_department_id'  => $departmentId,
+                    ])),
+                ];
+            })->toList();
+        });
+    }
+
 
     public function findAllCommentsViewPermissions(Query $query, array $options)
     {
         $loggedInUserId = $options['staff_id'];
         $superAdmin = $options['super_admin'];
-        $SecurityRoles = TableRegistry::get('Security.SecurityRoles');
+        $SecurityRoles = TableRegistry::getTableLocator()->get('Security.SecurityRoles');
         $userRoleId = $SecurityRoles->getLoggedInUserRoles($loggedInUserId);
-        $SecurityRoles = TableRegistry::get('Security.SecurityRoles');
+        $SecurityRoles = TableRegistry::getTableLocator()->get('Security.SecurityRoles');
         $permission = 'All Comments';
-        $SecurityFunctions = TableRegistry::get('Security.SecurityFunctions');
+        $SecurityFunctions = TableRegistry::getTableLocator()->get('Security.SecurityFunctions');
         $functionsData = $SecurityFunctions->find()
             ->select([$SecurityFunctions->aliasField('id')])
             ->where([
@@ -3049,7 +3203,7 @@ class StaffTable extends ControllerActionTable
         if (!empty($functionsData)) {
             $funId = $functionsData['id'];
         }
-        $SecurityRoleFunctionsTbl = TableRegistry::get('Security.SecurityRoleFunctions');
+        $SecurityRoleFunctionsTbl = TableRegistry::getTableLocator()->get('Security.SecurityRoleFunctions');
         if ($superAdmin) {
             $data = array('result' => 1);
             echo json_encode($data, true);
@@ -3081,11 +3235,11 @@ class StaffTable extends ControllerActionTable
     {
         $loggedInUserId = $options['staff_id'];
         $superAdmin = $options['super_admin'];
-        $SecurityRoles = TableRegistry::get('Security.SecurityRoles');
+        $SecurityRoles = TableRegistry::getTableLocator()->get('Security.SecurityRoles');
         $userRoleId = $SecurityRoles->getLoggedInUserRoles($loggedInUserId);
-        $SecurityRoles = TableRegistry::get('Security.SecurityRoles');
+        $SecurityRoles = TableRegistry::getTableLocator()->get('Security.SecurityRoles');
         $permission = 'All Comments';
-        $SecurityFunctions = TableRegistry::get('Security.SecurityFunctions');
+        $SecurityFunctions = TableRegistry::getTableLocator()->get('Security.SecurityFunctions');
         $functionsData = $SecurityFunctions->find()
             ->select([$SecurityFunctions->aliasField('id')])
             ->where([
@@ -3094,7 +3248,7 @@ class StaffTable extends ControllerActionTable
         if (!empty($functionsData)) {
             $funId = $functionsData['id'];
         }
-        $SecurityRoleFunctionsTbl = TableRegistry::get('Security.SecurityRoleFunctions');
+        $SecurityRoleFunctionsTbl = TableRegistry::getTableLocator()->get('Security.SecurityRoleFunctions');
         if ($superAdmin) {
             $data = array('result' => 1);
             echo json_encode($data, true);
@@ -3128,15 +3282,15 @@ class StaffTable extends ControllerActionTable
         $staffId = $options['staff_id'];
         $superAdmin = $options['super_admin'];
 
-        $SecurityRoles = TableRegistry::get('Security.SecurityRoles');
+        $SecurityRoles = TableRegistry::getTableLocator()->get('Security.SecurityRoles');
         $principalRoleId = $SecurityRoles->getPrincipalRoleId();
 
-        //$SecurityGroupInsTbl = TableRegistry::get('security_group_institutions');
-        //$SecurityGroupsTbl = TableRegistry::get('security_groups');
-        $SecurityGroupUsersTbl = TableRegistry::get('Security.SecurityGroupUsers');
-        $SecurityRolesTbl = TableRegistry::get('Security.SecurityRoles');
-        $SecurityUsersTbl = TableRegistry::get('User.Users');
-        $InstitutionsTbl = TableRegistry::get('Institution.Institutions');
+        //$SecurityGroupInsTbl = TableRegistry::getTableLocator()->get('security_group_institutions');
+        //$SecurityGroupsTbl = TableRegistry::getTableLocator()->get('security_groups');
+        $SecurityGroupUsersTbl = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
+        $SecurityRolesTbl = TableRegistry::getTableLocator()->get('Security.SecurityRoles');
+        $SecurityUsersTbl = TableRegistry::getTableLocator()->get('User.Users');
+        $InstitutionsTbl = TableRegistry::getTableLocator()->get('Institution.Institutions');
 
         $SecurityGroupIns = $SecurityRolesTbl->find()
             ->select([$SecurityUsersTbl->aliasField('openemis_no'), $InstitutionsTbl->aliasField('code')])
@@ -3171,7 +3325,7 @@ class StaffTable extends ControllerActionTable
     {
         $permissionModule = ['Comments'];
         $categories = ['Report Cards'];
-        $SecurityFunctionsTbl = TableRegistry::get('Security.SecurityFunctions');
+        $SecurityFunctionsTbl = TableRegistry::getTableLocator()->get('Security.SecurityFunctions');
         $SecurityFunctions = $SecurityFunctionsTbl->find()
             ->select([$SecurityFunctionsTbl->aliasField('id')])
             ->where([
@@ -3186,7 +3340,7 @@ class StaffTable extends ControllerActionTable
             }
         }
 
-        $SecurityRoleFunctionsTbl = TableRegistry::get('Security.SecurityRoleFunctions');
+        $SecurityRoleFunctionsTbl = TableRegistry::getTableLocator()->get('Security.SecurityRoleFunctions');
         $SecurityRoleFunctions = $SecurityRoleFunctionsTbl->find()
             ->where([
                 $SecurityRoleFunctionsTbl->aliasField('security_function_id IN') => $funArr,
@@ -3215,21 +3369,21 @@ class StaffTable extends ControllerActionTable
         $staffId = $options['staff_id'];
         $superAdmin = $options['super_admin'];
 
-        $Institution = TableRegistry::get('Institution.Institutions');
-        $InstitutionClasses = TableRegistry::get('Institution.InstitutionClasses');
-        $SecurityRoles = TableRegistry::get('Security.SecurityRoles');
-        $SecurityGroupUsers = TableRegistry::get('Security.SecurityGroupUsers');
-        $InstitutionClassesSecondaryStaff = TableRegistry::get('Institution.InstitutionClassesSecondaryStaff');
-        $InstitutionSubjectStaff = TableRegistry::get('Institution.InstitutionSubjectStaff');
-        $institutionSubjectsTbl = TableRegistry::get('Institution.InstitutionSubjects');
-        $institutionClassSubjectsTbl = TableRegistry::get('Institution.InstitutionClassSubjects');
+        $Institution = TableRegistry::getTableLocator()->get('Institution.Institutions');
+        $InstitutionClasses = TableRegistry::getTableLocator()->get('Institution.InstitutionClasses');
+        $SecurityRoles = TableRegistry::getTableLocator()->get('Security.SecurityRoles');
+        $SecurityGroupUsers = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
+        $InstitutionClassesSecondaryStaff = TableRegistry::getTableLocator()->get('Institution.InstitutionClassesSecondaryStaff');
+        $InstitutionSubjectStaff = TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStaff');
+        $institutionSubjectsTbl = TableRegistry::getTableLocator()->get('Institution.InstitutionSubjects');
+        $institutionClassSubjectsTbl = TableRegistry::getTableLocator()->get('Institution.InstitutionClassSubjects');
 
         $homeroomRoleId = $SecurityRoles->getHomeroomRoleId();
-        $SecurityGroupInsTbl = TableRegistry::get('Security.SecurityGroupInstitutions');
-        // $SecurityGroupsTbl = TableRegistry::get('Security.SecurityGroups');
+        $SecurityGroupInsTbl = TableRegistry::getTableLocator()->get('Security.SecurityGroupInstitutions');
+        // $SecurityGroupsTbl = TableRegistry::getTableLocator()->get('Security.SecurityGroups');
         $SecurityGroupsLocator = new TableLocator();
         $SecurityGroupsTbl = $SecurityGroupsLocator->get('security_groups');
-        $SecurityGroupUsersTbl = TableRegistry::get('Security.SecurityGroupUsers');
+        $SecurityGroupUsersTbl = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
         $SecurityGroupIns = $SecurityGroupInsTbl->find()
             ->innerJoin([$SecurityGroupsTbl->getAlias() => $SecurityGroupsTbl->getTable()], [
                 $SecurityGroupsTbl->aliasField('id = ') . $SecurityGroupInsTbl->aliasField('security_group_id') //POCOR-6791
@@ -3247,7 +3401,7 @@ class StaffTable extends ControllerActionTable
                 $homeroomTeacherPermissionArr = ['result' => 1, 'subject_edit_data' =>  $InstitutionSubjectStaffData = []];
             } else {
                 //to find records for homeroom teacher staff
-                $institutionClassesTbl = TableRegistry::get('Institution.InstitutionClasses');
+                $institutionClassesTbl = TableRegistry::getTableLocator()->get('Institution.InstitutionClasses');
                 $institutionClasses = $institutionClassesTbl
                     ->find()
                     ->select([ // to find records for homeroom teacher
@@ -3340,7 +3494,7 @@ class StaffTable extends ControllerActionTable
                                     ])->first();
                             }
                             //POCOR-9028
-                            $homeroomTeacherPermissionArr = ['result' => 'Not homeroom class', 'subject_edit_data' =>  $InstitutionSubjectStaffData];
+                            $homeroomTeacherPermissionArr = ['result' => 'Not homeroom class', 'subject_edit_data' =>  $InstitutionSubjectStaffData =[]]; //POCOR-9618
                         }
                     }
                 }
@@ -3365,13 +3519,13 @@ class StaffTable extends ControllerActionTable
         $academicPeriodId = $options['academic_period_id'];
         $classId = $options['institution_class_id'];
 
-        $SecurityRoles = TableRegistry::get('Security.SecurityRoles');
+        $SecurityRoles = TableRegistry::getTableLocator()->get('Security.SecurityRoles');
         $teacherRoleId = $SecurityRoles->getTeacherRoleId();
-        $SecurityGroupInsTbl = TableRegistry::get('Security.SecurityGroupInstitutions');
-        // $SecurityGroupsTbl = TableRegistry::get('security_groups');
+        $SecurityGroupInsTbl = TableRegistry::getTableLocator()->get('Security.SecurityGroupInstitutions');
+        // $SecurityGroupsTbl = TableRegistry::getTableLocator()->get('security_groups');
         $SecurityGroupsLocator = new TableLocator();
         $SecurityGroupsTbl = $SecurityGroupsLocator->get('security_groups');
-        $SecurityGroupUsersTbl = TableRegistry::get('Security.SecurityGroupUsers');
+        $SecurityGroupUsersTbl = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
         $SecurityGroupIns = $SecurityGroupInsTbl->find()
             ->innerJoin([$SecurityGroupsTbl->getAlias() => $SecurityGroupsTbl->getTable()], [
                 $SecurityGroupsTbl->aliasField('id = ') . $SecurityGroupInsTbl->aliasField('security_group_id') //POCOR-6791
@@ -3390,10 +3544,10 @@ class StaffTable extends ControllerActionTable
                 $subjectTeacherPermissionArr = ['result' => 1];
             } else {
                 //to find record only subject teacher
-                $institutionSubjectsTbl = TableRegistry::get('Institution.InstitutionSubjects');
-                $institutionClassSubjectsTbl = TableRegistry::get('Institution.InstitutionClassSubjects');
-                $InstitutionSubjectStaff = TableRegistry::get('Institution.InstitutionSubjectStaff');
-                $AcademicPeriodTable = TableRegistry::get('AcademicPeriod.AcademicPeriods');
+                $institutionSubjectsTbl = TableRegistry::getTableLocator()->get('Institution.InstitutionSubjects');
+                $institutionClassSubjectsTbl = TableRegistry::getTableLocator()->get('Institution.InstitutionClassSubjects');
+                $InstitutionSubjectStaff = TableRegistry::getTableLocator()->get('Institution.InstitutionSubjectStaff');
+                $AcademicPeriodTable = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
                 $AcademicPeriodData = $AcademicPeriodTable->find()
                     ->where([
                         $AcademicPeriodTable->aliasField('id') => $academicPeriodId,
@@ -3452,7 +3606,7 @@ class StaffTable extends ControllerActionTable
             $permissionModule = ['All Subjects'];
             // $categories = ['Academic', 'Report Cards']; //Anubhav
             $categories = ['Academic'];
-            $SecurityFunctionsTbl = TableRegistry::get('Security.SecurityFunctions');
+            $SecurityFunctionsTbl = TableRegistry::getTableLocator()->get('Security.SecurityFunctions');
             $SecurityFunctions = $SecurityFunctionsTbl->find()
                 ->select([$SecurityFunctionsTbl->aliasField('id')])
                 ->where([
@@ -3466,11 +3620,11 @@ class StaffTable extends ControllerActionTable
                 }
             }
             //get staff id roles POCOR-6814 Starts
-            $SecurityGroupInstitutions = TableRegistry::get('Security.SecurityGroupInstitutions');
-            $SecurityGroupTbl = TableRegistry::get('Security.UserGroups');
-            $SecurityGroupUserTbl = TableRegistry::get('Security.SecurityGroupUsers');
+            $SecurityGroupInstitutions = TableRegistry::getTableLocator()->get('Security.SecurityGroupInstitutions');
+            $SecurityGroupTbl = TableRegistry::getTableLocator()->get('Security.UserGroups');
+            $SecurityGroupUserTbl = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
 
-             //POCOR-9212[START] // Here is the logic change: instead of checking institution_id from the table SecurityGroupInstitutions 
+             //POCOR-9212[START] // Here is the logic change: instead of checking institution_id from the table SecurityGroupInstitutions
              // check for the security_group_id
              $groupUserRecords = $SecurityGroupUserTbl->find()
                         ->matching('SecurityGroups')
@@ -3516,7 +3670,7 @@ class StaffTable extends ControllerActionTable
                     $RoleArr[] = $SecurityGroup_v['SecurityGroupUsers']['security_role_id'];
                 }
             } //POCOR-6814 Ends
-            $SecurityRoleFunctionsTbl = TableRegistry::get('Security.SecurityRoleFunctions');
+            $SecurityRoleFunctionsTbl = TableRegistry::getTableLocator()->get('Security.SecurityRoleFunctions');
             if (!empty($funArr) && !empty($RoleArr)) { //POCOR-7068
                 $SecurityRoleFunctions = $SecurityRoleFunctionsTbl->find()
                     ->where([
@@ -3555,11 +3709,11 @@ class StaffTable extends ControllerActionTable
             echo json_encode($SecurityRolesNames, true);
             die;
         }else{
-            $SecurityFunctionsTbl = TableRegistry::get('Security.SecurityFunctions');
+            $SecurityFunctionsTbl = TableRegistry::getTableLocator()->get('Security.SecurityFunctions');
             //get staff id roles POCOR-6814 Starts
-            $SecurityGroupInstitutions = TableRegistry::get('Security.SecurityGroupInstitutions');
-            $SecurityGroupTbl = TableRegistry::get('Security.UserGroups');
-            $SecurityGroupUserTbl = TableRegistry::get('Security.SecurityGroupUsers');
+            $SecurityGroupInstitutions = TableRegistry::getTableLocator()->get('Security.SecurityGroupInstitutions');
+            $SecurityGroupTbl = TableRegistry::getTableLocator()->get('Security.UserGroups');
+            $SecurityGroupUserTbl = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
             $SecurityGroup = $SecurityGroupTbl->find()
                 ->select([
                     $SecurityGroupUserTbl->aliasField('security_group_id'),
@@ -3590,7 +3744,7 @@ class StaffTable extends ControllerActionTable
                     $RoleArr[] = $SecurityGroup_v['SecurityGroupUsers']['security_role_id'];
                 }
             }
-            $SecurityRolesTable = TableRegistry::get('Security.SecurityRoles');
+            $SecurityRolesTable = TableRegistry::getTableLocator()->get('Security.SecurityRoles');
             if (!empty($RoleArr)) { //POCOR-7068
                 $SecurityRolesData = $SecurityRolesTable->find()
                     ->where([
@@ -3613,7 +3767,7 @@ class StaffTable extends ControllerActionTable
         $institutionId = $options['institution_id'];
         $staffId = $options['staff_id'];
 
-        $SecurityRoles = TableRegistry::get('Security.SecurityRoles');
+        $SecurityRoles = TableRegistry::getTableLocator()->get('Security.SecurityRoles');
         $principalRoleId = $SecurityRoles->getPrincipalRoleId();
 
         return $query
@@ -3629,8 +3783,8 @@ class StaffTable extends ControllerActionTable
     {
         $institutionId = $options['institution_id'];
         $staffId = $options['staff_id'];
-        $StaffPositionTitles = TableRegistry::get('Institution.StaffPositionTitles');
-        $InstitutionPosition = TableRegistry::get('Institution.InstitutionPositions');
+        $StaffPositionTitles = TableRegistry::getTableLocator()->get('Institution.StaffPositionTitles');
+        $InstitutionPosition = TableRegistry::getTableLocator()->get('Institution.InstitutionPositions');
         return $query
             ->select([$this->aliasField('staff_id')])
             ->leftJoin(
@@ -3669,11 +3823,11 @@ class StaffTable extends ControllerActionTable
         // $staffId = $options['staff_id'];
         $staffId = $_SESSION['Auth']['User']['id']; // Added for Version4
 
-        $Institution = TableRegistry::get('Institution.Institutions');
-        $InstitutionClasses = TableRegistry::get('Institution.InstitutionClasses');
-        $SecurityRoles = TableRegistry::get('Security.SecurityRoles');
-        $SecurityGroupUsers = TableRegistry::get('Security.SecurityGroupUsers');
-        $InstitutionClassesSecondaryStaff = TableRegistry::get('Institution.InstitutionClassesSecondaryStaff');
+        $Institution = TableRegistry::getTableLocator()->get('Institution.Institutions');
+        $InstitutionClasses = TableRegistry::getTableLocator()->get('Institution.InstitutionClasses');
+        $SecurityRoles = TableRegistry::getTableLocator()->get('Security.SecurityRoles');
+        $SecurityGroupUsers = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
+        $InstitutionClassesSecondaryStaff = TableRegistry::getTableLocator()->get('Institution.InstitutionClassesSecondaryStaff');
 
         $homeroomRoleId = $SecurityRoles->getHomeroomRoleId();
         $securityGroupId = $Institution->get($institutionId)->security_group_id;
@@ -3717,7 +3871,7 @@ class StaffTable extends ControllerActionTable
 
     public function removeInactiveStaffSecurityRole()
     {
-        $SecurityGroupUsers = TableRegistry::get('Security.SecurityGroupUsers');
+        $SecurityGroupUsers = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
 
         $StaffTable = $this;
         while (true) {
@@ -3750,7 +3904,7 @@ class StaffTable extends ControllerActionTable
 
     public function removeIndividualStaffSecurityRole($staffId)
     {
-        $SecurityGroupUsers = TableRegistry::get('Security.SecurityGroupUsers');
+        $SecurityGroupUsers = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
         $StaffTable = $this;
         $institutionStaffRecords = $this->find()
             ->where([
@@ -3798,7 +3952,7 @@ class StaffTable extends ControllerActionTable
                 'Institutions.postal_code',
                 'Institutions.contact_person',
                 'Institutions.telephone',
-                'Institutions.fax',
+//                'Institutions.fax',
                 'Institutions.email',
                 'Institutions.website',
                 'Users.id',
@@ -3826,12 +3980,12 @@ class StaffTable extends ControllerActionTable
 
     public function findStaffAttendances(Query $query, array $options)
     {
-        $InstitutionStaffAttendances = TableRegistry::get('Staff.InstitutionStaffAttendances');
-        $AcademicPeriodTable = TableRegistry::get('AcademicPeriod.AcademicPeriods');
+        $InstitutionStaffAttendances = TableRegistry::getTableLocator()->get('Staff.InstitutionStaffAttendances');
+        $AcademicPeriodTable = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
         $staffId = $options['staff_id'];
         $institutionId = $options['institution_id'];
         //POCOR-7020
-        $institutionStaff = TableRegistry::get('Institution.InstitutionStaff');
+        $institutionStaff = TableRegistry::getTableLocator()->get('Institution.InstitutionStaff');
         $staffRecord = $institutionStaff->find('all', ['conditions' => ['staff_id' => $staffId]])
             ->first();
         $staffStatusId = $staffRecord['staff_status_id'];
@@ -3862,37 +4016,43 @@ class StaffTable extends ControllerActionTable
         }
 
         $StaffLeaveTable = TableRegistry::get('Institution.StaffLeave');
-        $staffLeavesByWeekStartAndEnd = $StaffLeaveTable
-            ->find()
-            ->matching('StaffLeaveTypes')
-            ->where([
-                $StaffLeaveTable->aliasField('institution_id ') => $institutionId,
-                $StaffLeaveTable->aliasField('academic_period_id') => $academicPeriodId,
+// commented for POCOR-9446
+//        $approvedLeaveStatuses = $this->getApprovedLeaveStatusIds(); // POCOR-9415 start
+        // institution_staff_leave schema may differ (e.g. missing staff_id, full_day, date_from/date_to); fetch leave only when possible
+        $staffLeavesByWeekStartAndEnd = [];
+        try {
+            $conditions = [
                 $StaffLeaveTable->aliasField('staff_id') => $staffId,
                 $StaffLeaveTable->aliasField('full_day') => 1,
-                [
-                    'OR' => [
-                        [
-                            $StaffLeaveTable->aliasField("date_to <= '") . $weekEndDate . "'",
-                            $StaffLeaveTable->aliasField("date_from >= '") . $weekStartDate . "'"
-                        ],
-                        [
-                            $StaffLeaveTable->aliasField("date_to <= '") . $weekEndDate . "'",
-                            $StaffLeaveTable->aliasField("date_to >= '") . $weekStartDate . "'"
-                        ],
-                        [
-                            $StaffLeaveTable->aliasField("date_from <= '") . $weekEndDate . "'",
-                            $StaffLeaveTable->aliasField("date_from >= '") . $weekStartDate . "'"
-                        ],
-                        [
-                            $StaffLeaveTable->aliasField("date_from <= '") . $weekStartDate . "'",
-                            $StaffLeaveTable->aliasField("date_to >= '") . $weekEndDate . "'"
-                        ]
+                'OR' => [
+                    [
+                        $StaffLeaveTable->aliasField('date_to <=') => $weekEndDate,
+                        $StaffLeaveTable->aliasField('date_from >=') => $weekStartDate,
+                    ],
+                    [
+                        $StaffLeaveTable->aliasField('date_to <=') => $weekEndDate,
+                        $StaffLeaveTable->aliasField('date_to >=') => $weekStartDate,
+                    ],
+                    [
+                        $StaffLeaveTable->aliasField('date_from <=') => $weekEndDate,
+                        $StaffLeaveTable->aliasField('date_from >=') => $weekStartDate,
+                    ],
+                    [
+                        $StaffLeaveTable->aliasField('date_from <=') => $weekStartDate,
+                        $StaffLeaveTable->aliasField('date_to >=') => $weekEndDate,
                     ]
                 ]
-            ])
-            ->enableHydration(false)
-            ->toArray();
+            ];
+            $staffLeavesByWeekStartAndEnd = $StaffLeaveTable
+                ->find()
+                ->matching('StaffLeaveTypes')
+                ->where($conditions)
+                ->enableHydration(false)
+                ->toArray();
+        } catch (\Exception $e) {
+            // leave table schema may not match (e.g. different column names); continue without leave overlap data
+        }
+// POCOR-9415 end
 
         $query = $query
             ->select([
@@ -3922,8 +4082,7 @@ class StaffTable extends ControllerActionTable
             ->matching('Users')
             ->where([
                 $this->aliasField('staff_id') => $staffId,
-                $this->aliasField('staff_status_id') => $staffStatusId,
-                $conditions
+                $this->aliasField('staff_status_id') => $staffStatusId
             ])
             ->group([
                 $InstitutionStaffAttendances->aliasField('staff_id'),
@@ -3984,7 +4143,7 @@ class StaffTable extends ControllerActionTable
                 }
                 return $formatResultDates;
             });
-        // print_r($query->sql());die;
+        // print_r($query->toArray());die;
         return $query;
     }
 
@@ -4064,7 +4223,7 @@ class StaffTable extends ControllerActionTable
 
     /**
      * function to get a value from array or null
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     private static function getFromArray($array, $key)
     {
@@ -4122,9 +4281,9 @@ class StaffTable extends ControllerActionTable
     private function getAttendanceByStaffIdRecordsArray($institutionId, $academicPeriodId, $weekStartDate, $weekEndDate, $shiftId, $archive = false)
     {
         if (!$archive) {
-            $InstitutionStaffAttendances = TableRegistry::get('Staff.InstitutionStaffAttendances');
-            $positions = TableRegistry::get('Institution.InstitutionPositions');
-            $staff = TableRegistry::get('Institution.InstitutionStaff');
+            $InstitutionStaffAttendances = TableRegistry::getTableLocator()->get('Staff.InstitutionStaffAttendances');
+            $positions = TableRegistry::getTableLocator()->get('Institution.InstitutionPositions');
+            $staff = TableRegistry::getTableLocator()->get('Institution.InstitutionStaff');
             $allStaffAttendancesQuery = $InstitutionStaffAttendances
                 ->find('all')
                 ->where([
@@ -4146,16 +4305,23 @@ class StaffTable extends ControllerActionTable
             }
         }
         if ($archive) {
-            $InstitutionStaffAttendances = ArchiveConnections::getArchiveTable('institution_staff_attendances');
-            $allStaffAttendancesQuery = $InstitutionStaffAttendances
-                ->find('all')
-                ->where([
-                    $InstitutionStaffAttendances->aliasField('institution_id') => $institutionId,
-                    $InstitutionStaffAttendances->aliasField('academic_period_id') => $academicPeriodId,
-                    $InstitutionStaffAttendances->aliasField("date >= '") . $weekStartDate . "'",
-                    $InstitutionStaffAttendances->aliasField("date <= '") . $weekEndDate . "'",
-                ]);
+            try {
+                //POCOR-9606
+                // $InstitutionStaffAttendances = ArchiveConnections::getArchiveTable('institution_staff_attendances');
+                $InstitutionStaffAttendances = TableRegistry::getTableLocator()->get('Institution.InstitutionStaffAttendancesArchived');
+                //POCOR-9606
 
+                $allStaffAttendancesQuery = $InstitutionStaffAttendances
+                    ->find('all')
+                    ->where([
+                        $InstitutionStaffAttendances->aliasField('institution_id') => $institutionId,
+                        $InstitutionStaffAttendances->aliasField('academic_period_id') => $academicPeriodId,
+                        $InstitutionStaffAttendances->aliasField("date >= '") . $weekStartDate . "'",
+                        $InstitutionStaffAttendances->aliasField("date <= '") . $weekEndDate . "'",
+                    ]);
+            } catch (\Throwable $e) {
+                return [];
+            }
         }
 
         $allStaffAttendances = $allStaffAttendancesQuery
@@ -4175,37 +4341,58 @@ class StaffTable extends ControllerActionTable
      */
     private function getLeaveByStaffIdRecordsArray($institutionId, $academicPeriodId, $weekStartDate, $weekEndDate, $archive = false)
     {
+
         $whereForLeaveTable = $this->setWhereForLeaveTable($weekStartDate, $weekEndDate, $archive);
-        if (!$archive) {
-            $StaffLeaveTable = TableRegistry::get('Institution.StaffLeave');
-            $allStaffLeaves = $StaffLeaveTable
-                ->find()
-                ->matching('StaffLeaveTypes')
-                // ->matching('Statuses')
-                ->where([
-                    $StaffLeaveTable->aliasField('institution_id ') => $institutionId,
-                    $StaffLeaveTable->aliasField('academic_period_id') => $academicPeriodId,
-                    $whereForLeaveTable
-                ])
-                ->enableHydration(false)
+//        $approvedLeaveStatuses = $this->getApprovedLeaveStatusIds(); // POCOR-9415
+//        Log::debug(print_r($approvedLeaveStatuses,true));
+        try {
+            if (!$archive) {
+                $StaffLeaveTable = TableRegistry::getTableLocator()->get('Institution.StaffLeave');
+            } else {
+                $StaffLeaveTable = ArchiveConnections::getArchiveTable('institution_staff_leave');
+            }
+
+            // institution_staff_leave may not have institution_id/staff_id/academic_period_id; filter by staff_id IN when column exists
+            $InstitutionStaffTable = TableRegistry::getTableLocator()->get('Institution.Staff');
+            $staffIds = $InstitutionStaffTable->find()
+                ->select([$InstitutionStaffTable->aliasField('staff_id')])
+                ->where([$InstitutionStaffTable->aliasField('institution_id') => $institutionId])
+                ->all()
+                ->extract('staff_id')
                 ->toArray();
+            $staffIds = array_values(array_unique(array_filter($staffIds)));
+            $commonConditions = is_array($whereForLeaveTable) ? $whereForLeaveTable : [];
+            if (!empty($staffIds)) {
+                $commonConditions[$StaffLeaveTable->aliasField('staff_id') . ' IN'] = $staffIds;
+            } else {
+                $commonConditions[$StaffLeaveTable->aliasField('staff_id')] = -1; // no staff at institution
+            }
+
+            if (!$archive) {
+                $StaffLeaveTable = TableRegistry::getTableLocator()->get('Institution.StaffLeave');
+                $allStaffLeaves = $StaffLeaveTable
+                    ->find()
+                    ->matching('StaffLeaveTypes')
+                    ->where($commonConditions)
+                    ->enableHydration(false)
+                    ->toArray();
+            } else {
+                //POCOR-9606
+                // $StaffLeaveTable = ArchiveConnections::getArchiveTable('institution_staff_leave');
+                $InstitutionStaffAttendances = TableRegistry::getTableLocator()->get('Institution.StaffLeaveArchived');
+                //POCOR-9606
+                $allStaffLeaves = $StaffLeaveTable
+                    ->find()
+                    ->where($commonConditions)
+                    ->enableHydration(false)
+                    ->toArray();
+            }
+            $leaveByStaffIdRecords = Hash::combine($allStaffLeaves, '{n}.id', '{n}', '{n}.staff_id');
+            return $leaveByStaffIdRecords;
+        } catch (\Exception $e) {
+            // institution_staff_leave schema may differ (e.g. missing staff_id, date_from/date_to); return no leave data
+            return [];
         }
-        if ($archive) {
-            $StaffLeaveTable = ArchiveConnections::getArchiveTable('institution_staff_leave');
-            $allStaffLeaves = $StaffLeaveTable
-                ->find()
-//                ->matching('StaffLeaveTypes')
-//                // ->matching('Statuses')
-                ->where([
-                    $StaffLeaveTable->aliasField('institution_id ') => $institutionId,
-                    $StaffLeaveTable->aliasField('academic_period_id') => $academicPeriodId,
-                    $whereForLeaveTable
-                ])
-                ->enableHydration(false)
-                ->toArray();
-        }
-        $leaveByStaffIdRecords = Hash::combine($allStaffLeaves, '{n}.id', '{n}', '{n}.staff_id');
-        return $leaveByStaffIdRecords;
     }
 
     /**
@@ -4217,11 +4404,12 @@ class StaffTable extends ControllerActionTable
 
     private function setWhereForLeaveTable($weekStartDate, $weekEndDate, $archive = false)
     {
+
         if (!$archive) {
-            $StaffLeaveTable = TableRegistry::get('Institution.StaffLeave');
+            $StaffLeaveTable = TableRegistry::getTableLocator()->get('Institution.StaffLeave');
         }
         if ($archive) {
-            $StaffLeaveTable = ArchiveConnections::getArchiveTable('Institution.InstitutionStaffLeave');
+            $StaffLeaveTable = ArchiveConnections::getArchiveTable('institution_staff_leave');
         }
         if ($weekEndDate == $weekStartDate) {
             $whereForLeaveTable = [
@@ -4279,7 +4467,7 @@ class StaffTable extends ControllerActionTable
      */
     private function getWorkingDays($weekStartDate, $weekEndDate)
     {
-        $AcademicPeriodTable = TableRegistry::get('AcademicPeriod.AcademicPeriods');
+        $AcademicPeriodTable = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
         $startDate = new DateTime($weekStartDate);
         $endDate = new DateTime($weekEndDate);
         $interval = new DateInterval('P1D');
@@ -4303,7 +4491,7 @@ class StaffTable extends ControllerActionTable
      */
     private function getQueryWithShiftId(Query $query, $shiftId)
     {
-        $positions = TableRegistry::get('Institution.InstitutionPositions');
+        $positions = TableRegistry::getTableLocator()->get('Institution.InstitutionPositions');
         if ($shiftId != -1) {
             $query = $query
                 ->leftJoin([$positions->getAlias() => $positions->getTable()],
@@ -4338,7 +4526,9 @@ class StaffTable extends ControllerActionTable
                 $staffLeaveRecords = [];
 
                 if (!empty($row->_matchingData['Users']->photo_name)) {
-                    $row['photo_content'] = base64_encode(stream_get_contents($row->_matchingData['Users']->photo_content));
+                    if (!empty($row->_matchingData['Users']->photo_content)) {//POCOR-9189 starts
+                        $row['photo_content'] = base64_encode(stream_get_contents($row->_matchingData['Users']->photo_content));
+                    }//POCOR-9189 ends
                 }
 
                 if (array_key_exists($staffId, $attendanceByStaffIdRecords)) {
@@ -4365,8 +4555,10 @@ class StaffTable extends ControllerActionTable
                             $attendanceData = [
                                 'dateStr' => $dateStr,
                                 'date' => $this->formatDate($attendanceRecord['date']),
-                                'time_in' => $attendanceRecord['time_in'],//$this->formatTime($attendanceRecord['time_in']),
-                                'time_out' => $attendanceRecord['time_out'],//$this->formatTime($attendanceRecord['time_out']),
+//                                'time_in' => $attendanceRecord['time_in'],//$this->formatTime($attendanceRecord['time_in']),
+//                                'time_out' => $attendanceRecord['time_out'],//$this->formatTime($attendanceRecord['time_out']),
+                                'time_in' => $this->formatTime($attendanceRecord['time_in']), // POCOR-9415
+                                'time_out' => $this->formatTime($attendanceRecord['time_out']), // POCOR-9415
                                 'comment' => $attendanceRecord['comment'],
                                 'absence_type_id' => $attendanceRecord['absence_type_id'],
                                 'isNew' => false
@@ -4485,10 +4677,9 @@ class StaffTable extends ControllerActionTable
 
         $conditionQuery = $this->setConditionQueryForDates($weekStartDate, $weekEndDate, $conditionQuery);
         //POCOR-6971[START]
-
+        
         //Gets all the days in the selected week based on its start date end date
         $workingDaysArr = $this->getWorkingDays($weekStartDate, $weekEndDate);
-
 //        $query = $this->getQueryWithShiftId($query, $shiftId);
         $query = $query
             ->matching('Users')
@@ -4503,7 +4694,7 @@ class StaffTable extends ControllerActionTable
             ->group([
                 $this->aliasField('staff_id')
             ])
-            ->formatResults($this->getFormattedStaffAttendanceArchivedRow($attendanceByStaffIdRecords, $leaveByStaffIdRecords, $workingDaysArr, $day_id));
+            ->formatResults($this->getFormattedStaffAttendanceArchivedRow($attendanceByStaffIdRecords, $leaveByStaffIdRecords, $workingDaysArr, $dayId));
 
         return $query;
 
@@ -4519,7 +4710,7 @@ class StaffTable extends ControllerActionTable
      */
     private function getFormattedStaffAttendanceArchivedRow($attendanceByStaffIdRecords, $leaveByStaffIdRecords, $workingDaysArr, $day_id)
     {
-        $AbsenceTypesTable = TableRegistry::get('Institution.AbsenceTypes');
+        $AbsenceTypesTable = TableRegistry::getTableLocator()->get('Institution.AbsenceTypes');
         $absenceTypes = $AbsenceTypesTable->getAbsenceTypeList();
         return function (ResultSetInterface $results) use (
             $attendanceByStaffIdRecords,
@@ -4655,14 +4846,14 @@ class StaffTable extends ControllerActionTable
      * common proc to show related field with id in the index table
      * @param $tableName
      * @param $relatedField
-     * @author Dr Khindol Madraimov <khindol.madraimov@gmail.com>
+     *
      */
     public static function getRelatedName($tableName, $relatedField)
     {
         if (!$relatedField) {
             return null;
         }
-        $Table = TableRegistry::get($tableName);
+        $Table = TableRegistry::getTableLocator()->get($tableName);
         try {
             $related = $Table->get($relatedField);
             return $related->name;
@@ -4672,7 +4863,7 @@ class StaffTable extends ControllerActionTable
         return null;
     }
 
-    public function beforeFind(Event $event, Query $query, ArrayObject $options)
+    public function beforeFind(EventInterface $event, Query $query, ArrayObject $options)
     {
 
         if (!empty($_REQUEST['_device']) && $_REQUEST['_device'] == true) {
@@ -4681,7 +4872,9 @@ class StaffTable extends ControllerActionTable
                     $row['user_avatar'] = null;
 
                     if (!empty($row->user->photo_name)) {
-                        $row['user_avatar'] = base64_encode(stream_get_contents($row->user->photo_content));
+                        if (!empty($row->user->photo_content)) {//POCOR-9189 starts
+                            $row['user_avatar'] = base64_encode(stream_get_contents($row->user->photo_content));
+                        }//POCOR-9189 ends
                     }
                     return $row;
                 });
@@ -4692,10 +4885,10 @@ class StaffTable extends ControllerActionTable
     public function findStaffShiftsAttendance(Query $query, array $options)
     {
         $staffId = $options['staff_id'];
-        $institutionStaff = TableRegistry::get('Institution.InstitutionStaff');
-        $positions = TableRegistry::get('Institution.InstitutionPositions');
-        $shiftOption = TableRegistry::get('Institution.ShiftOptions');
-        $InstitutionStaffAttendances = TableRegistry::get('Staff.InstitutionStaffAttendances');
+        $institutionStaff = TableRegistry::getTableLocator()->get('Institution.InstitutionStaff');
+        $positions = TableRegistry::getTableLocator()->get('Institution.InstitutionPositions');
+        $shiftOption = TableRegistry::getTableLocator()->get('Institution.ShiftOptions');
+        $InstitutionStaffAttendances = TableRegistry::getTableLocator()->get('Staff.InstitutionStaffAttendances');
         $staffShiftsData = $query
             ->leftJoin(
                 [$InstitutionStaffAttendances->getAlias() => $InstitutionStaffAttendances->getTable()],
@@ -4728,7 +4921,7 @@ class StaffTable extends ControllerActionTable
 
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize = true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize = true)
     {
         if ($field == 'photo_content') {
             return __('Photo Content');
@@ -4795,11 +4988,11 @@ class StaffTable extends ControllerActionTable
         return $query;
     }
 
-    public function onGetStaffPositionGradeId(Event $event, Entity $entity)
+    public function onGetStaffPositionGradeId(EventInterface $event, Entity $entity)
     {
         $value = '';
         if ($entity->staff_position_grade_id) {
-            $StaffPositionGradesTable = TableRegistry::get('Institution.StaffPositionGrades');
+            $StaffPositionGradesTable = TableRegistry::getTableLocator()->get('Institution.StaffPositionGrades');
             $StaffPositionGrades = $StaffPositionGradesTable->get($entity->staff_position_grade_id);
             $value = $StaffPositionGrades->name;
         }
@@ -4836,5 +5029,45 @@ class StaffTable extends ControllerActionTable
         return $query;
     }
     //POCOR-8790 End
+
+//    /**
+//     * @return mixed
+//     * commented for POCOR-9446
+//     * POCOR-9415 refactured
+//     */
+//    private function getApprovedLeaveStatusIds(): array
+//    {
+//        $workflowSteps = TableRegistry::getTableLocator()->get('Workflow.WorkflowSteps');
+//        $workflows = TableRegistry::getTableLocator()->get('Workflow.Workflows');
+//
+//        $workflowAlias = $workflows->getAlias();
+//        $workflowStepsAlias = $workflowSteps->getAlias();
+//
+//        $query = $workflowSteps->find()
+//            ->select(["{$workflowStepsAlias}.id"])
+//            ->innerJoin(
+//                [$workflowAlias => $workflows->getTable()],
+//                ["{$workflowAlias}.id = {$workflowStepsAlias}.workflow_id"]
+//            )
+//            ->where(
+//                ["LOWER({$workflowAlias}.name) LIKE '%leave%'",
+//                    "{$workflowStepsAlias}.category = 3",
+//                    'OR' => [
+//                        "LOWER({$workflowStepsAlias}.name) = 'approved'",
+//                        "LOWER({$workflowStepsAlias}.name) = 'leave cancellation rejected'",
+//                        "LOWER({$workflowStepsAlias}.name) != 'rejected'"
+//                    ]
+//                ])
+//            ->enableHydration(false);
+//
+//        // Optional: log the generated SQL
+//        // Log::debug('Approved status query: ' . $query->sql($query->getValueBinder()));
+//
+//        return $query->extract('id')->toList() ?: [0];
+//    }
+
+
+
+
 
 }

@@ -6,9 +6,7 @@ use Cake\ORM\Behavior;
 use Cake\ORM\Entity;
 use Cake\ORM\TableRegistry;
 use Cake\Http\ServerRequest;
-use Cake\Event\Event;
-use Cake\Filesystem\Folder;
-use Cake\Filesystem\File;
+use Cake\Event\EventInterface;
 use Cake\Utility\Hash;
 use Cake\Utility\Inflector;
 use Cake\Collection\Collection;
@@ -21,6 +19,9 @@ use PhpOffice\PhpSpreadsheet\Style\Alignment;
 use PhpOffice\PhpSpreadsheet\Worksheet\MemoryDrawing;
 use PhpOffice\PhpSpreadsheet\Cell\DataType;
 use Cake\ORM\Table;
+use PhpOffice\PhpSpreadsheet\Spreadsheet;
+use PhpOffice\PhpSpreadsheet\Worksheet\Worksheet;
+use PhpOffice\PhpSpreadsheet\Worksheet\Drawing;
 
 class StudentExcelReportBehavior extends Behavior
 {
@@ -64,8 +65,8 @@ class StudentExcelReportBehavior extends Behavior
             $this->getConfig('filename', $model->getAlias());
         }
 
-        new Folder($folder, true, 0777);
-        new Folder($subfolder, true, 0777);
+        @mkdir($folder, 0777, true);
+        @mkdir($subfolder, 0777, true);
     }
 
     public function implementedEvents(): array
@@ -76,7 +77,7 @@ class StudentExcelReportBehavior extends Behavior
         return $events;
     }
 
-    public function onGetExcelTemplateVars(Event $event, ArrayObject $extra)
+    public function onGetExcelTemplateVars(EventInterface $event, ArrayObject $extra)
     {
         $model = $this->_table;
 
@@ -92,7 +93,7 @@ class StudentExcelReportBehavior extends Behavior
         die;
     }
 
-    public function onRenderExcelTemplate(Event $event, ArrayObject $extra)
+    public function onRenderExcelTemplate(EventInterface $event, ArrayObject $extra)
     {
         ini_set('max_execution_time', 180);
         $this->renderExcelTemplate($extra);
@@ -135,6 +136,11 @@ class StudentExcelReportBehavior extends Behavior
             $this->deleteFile($extra['temp_logo']);
         }
 
+        if ($extra->offsetExists('temp_photo_content')) {
+
+            $this->deleteFile($extra['temp_photo_content']);
+        }
+
         if ($extra->offsetExists('image_resource')) {
             imagedestroy($extra['image_resource']);
         }
@@ -150,7 +156,7 @@ class StudentExcelReportBehavior extends Behavior
             $pdfFilePath = WWW_ROOT . $this->getConfig('folder') . DS . $this->getConfig('subfolder') . DS . $this->getConfig('filename') . '_' . $params['student_id'].'.txt';
             $pdfFileContent = file_get_contents($pdfFilePath);
 
-            $InstitutionStudentsProfileTemplates = TableRegistry::get('Institution.InstitutionStudentsProfileTemplates');
+            $InstitutionStudentsProfileTemplates = TableRegistry::getTableLocator()->get('Institution.InstitutionStudentsProfileTemplates');
             // save Pdf file
             $InstitutionStudentsProfileTemplates->updateAll([
                 'file_content_pdf' => $pdfFileContent
@@ -160,10 +166,8 @@ class StudentExcelReportBehavior extends Behavior
         }
 
         if ($this->getConfig('download')) {
-            $tempfile = new File($temppath);
-            $tempinfo = $tempfile->info();
-            $tempcontent = $tempfile->read();
-            $tempfile->close();
+            $tempcontent = file_get_contents($temppath);
+            $tempinfo = ['filesize' => strlen($tempcontent)];
 
             $this->downloadFile($tempcontent, $extra['file'], $tempinfo['filesize']);
         }
@@ -186,7 +190,7 @@ class StudentExcelReportBehavior extends Behavior
             $recordId = $model->getQueryString($this->getConfig('templateTableKey'));
         }
 
-        $Table = TableRegistry::get($this->getConfig('templateTable'));
+        $Table = TableRegistry::getTableLocator()->get($this->getConfig('templateTable'));
 
         if (empty($recordId)) {
             $objSpreadsheet = new Spreadsheet();
@@ -201,9 +205,9 @@ class StudentExcelReportBehavior extends Behavior
                 $filepath = tempnam($extra['path'], $this->getConfig('filename') . '_Template_');
                 $extra['tmp_file_path'] = $filepath;
 
-                $excelTemplate = new File($filepath, true, 0777);
-                $excelTemplate->write($file);
-                $excelTemplate->close();
+                file_put_contents($filepath, $file);
+                // Bake image transparency into the template via Laravel artisan
+                exec(PHP_BINARY . ' ' . escapeshellarg(ROOT . DS . 'api' . DS . 'artisan') . ' reportcards:fix-transparency ' . escapeshellarg($filepath) . ' 2>&1');
                 // End create a temporary file
                 try {
                     // Read back from same temporary file
@@ -261,12 +265,28 @@ class StudentExcelReportBehavior extends Behavior
 
             case 'date':
                 if (!is_null($format) && !empty($cellValue)) {
+                    if (is_string($cellValue)) { //POCOR-9598: guard against plain string from Hash::extract
+                        try {
+                            $cellValue = new \DateTime($cellValue);
+                        } catch (\Exception $e) {
+                            $cellValue = '';
+                            break;
+                        }
+                    }
                     $cellValue = $cellValue->format($format);
                 }
                 break;
 
             case 'time':
                 if (!is_null($format) && !empty($cellValue)) {
+                    if (is_string($cellValue)) { //POCOR-9598: guard against plain string from Hash::extract
+                        try {
+                            $cellValue = new \DateTime($cellValue);
+                        } catch (\Exception $e) {
+                            $cellValue = '';
+                            break;
+                        }
+                    }
                     $cellValue = $cellValue->format($format);
                 }
                 break;
@@ -330,7 +350,7 @@ class StudentExcelReportBehavior extends Behavior
         $objWorksheet->getCell($cellCoordinate)->setValue($cellValue);
     }
 
-    public function renderImage($objSpreadsheet, $objWorksheet, $objCell, $cellCoordinate, $imagePath, $attr, $extra)
+    public function renderImagebkp($objSpreadsheet, $objWorksheet, $objCell, $cellCoordinate, $imagePath, $attr, $extra)
     {
         $imageWidth = $attr['imageWidth'];
         $imageMarginLeft = $attr['imageMarginLeft'];
@@ -416,8 +436,9 @@ class StudentExcelReportBehavior extends Behavior
 
     public function deleteFile($filepath)
     {
-        $file = new File($filepath);
-        $file->delete();
+        if (file_exists($filepath)) {
+            unlink($filepath);
+        }
     }
 
     public function getParams($controller)
@@ -451,7 +472,7 @@ class StudentExcelReportBehavior extends Behavior
 
         }
         $variableValues = $variableValues->getArrayCopy();
-        //echo "<pre>"; print_r($variableValues);die;
+       // echo "<pre>"; print_r($variableValues);die;
         return $variableValues;
     }
 
@@ -1341,7 +1362,7 @@ class StudentExcelReportBehavior extends Behavior
         }
     }
 
-    private function image($objSpreadsheet, $objWorksheet, $objCell, $attr, ArrayObject $extra)
+    private function imagebkp($objSpreadsheet, $objWorksheet, $objCell, $attr, ArrayObject $extra)
     {
         $columnValue = $attr['columnValue'];
         $rowValue = $attr['rowValue'];
@@ -1353,8 +1374,41 @@ class StudentExcelReportBehavior extends Behavior
 
         $data = Hash::extract($extra['vars'], $attr['displayValue']);
         $imageContent = current($data);
+        if (!is_resource($imageContent) && !empty($imageContent)) {
+            $stream = fopen('php://memory', 'r+');
+            fwrite($stream, $imageContent);
+            rewind($stream);
+            $imageContent = $stream;
+        }else{
+            $imageContent = current($data);
+        }
         //for staff photo
         if ($attr['displayValue'] == 'StudentUsers.photo_content' ) {
+            if (is_resource($imageContent)) {
+
+                $studentId = Hash::extract($extra['vars'], 'StudentUsers.id');
+
+                $studentId = current($studentId);
+
+                $mimeType = mime_content_type($imageContent);
+                $exp = explode('/', $mimeType);
+                $logoExt = end($exp);
+
+                $attr['mime_type'] = $mimeType;
+
+                $tempImagePath = TMP . "temp_student_photo_$studentId.$logoExt";
+                if (!file_exists($tempImagePath)) {
+                    file_put_contents($tempImagePath, stream_get_contents($imageContent));
+                    $extra['temp_photo_content'] = $tempImagePath;
+                }
+            } else {
+
+                $tempImagePath = ROOT . DS . 'plugins' . DS . 'ReportCard' . DS . 'webroot' . DS . 'img' . DS . 'openemis_logo.png';
+                $attr['mime_type'] = 'image/png';
+            }
+        }
+
+        if ($attr['displayValue'] == 'Institutions.logo_content' ) {
             if (is_resource($imageContent)) {
                 $institutionId = Hash::extract($extra['vars'], 'Institutions.id');
                 $institutionId = current($institutionId);
@@ -1382,4 +1436,102 @@ class StudentExcelReportBehavior extends Behavior
         // set to empty to remove the placeholder
         $objWorksheet->getCell($cellCoordinate)->setValue('');
     }
+
+    public function renderImage(
+        Spreadsheet $objSpreadsheet,
+        Worksheet $objWorksheet,
+                    $objCell,
+        string $cellCoordinate,
+        ?string $imagePath,
+        array $attr,
+        array|ArrayObject $extra = []
+    ): void {
+        $imageWidth      = (int)($attr['imageWidth']      ?? 120);
+        $imageMarginLeft = (int)($attr['imageMarginLeft'] ?? 0);
+        $imageMarginTop  = (int)($attr['imageMarginTop']  ?? 0);
+
+        if (!$imagePath || !is_file($imagePath) || !is_readable($imagePath)) {
+            Log::warning('renderImage: missing or unreadable image: ' . (string)$imagePath);
+            return;
+        }
+
+        $drawing = new Drawing();
+        $drawing->setPath($imagePath);                 // auto-detects type (png/jpg/gif)
+        $drawing->setCoordinates($cellCoordinate);
+        $drawing->setOffsetX($imageMarginLeft);
+        $drawing->setOffsetY($imageMarginTop);
+        $drawing->setWidth($imageWidth);               // keep aspect by default
+        $drawing->setWorksheet($objWorksheet);         // use the sheet we were given
+    }
+
+    private function image($objSpreadsheet, $objWorksheet, $objCell, $attr, ArrayObject $extra)
+    {
+        $columnValue = $attr['columnValue'];
+        $rowValue = $attr['rowValue'];
+        $cellCoordinate = $columnValue . $rowValue;
+
+        $attr['imageWidth'] = $attr['imageWidth'] ?? 50;
+        $attr['imageMarginLeft'] = $attr['imageMarginLeft'] ?? 0;
+        $attr['imageMarginTop'] = $attr['imageMarginTop'] ?? 0;
+
+        $data = Hash::extract($extra['vars'], $attr['displayValue']);
+        $imageContent = current($data);
+
+        $tempImagePath = '';
+        $mimeType = '';
+
+        // Handle student photo
+        if ($attr['displayValue'] === 'StudentUsers.photo_content') {
+            $studentId = current(Hash::extract($extra['vars'], 'StudentUsers.id'));
+            if (!empty($imageContent)) {
+                if (!is_resource($imageContent)) {
+                    $stream = fopen('php://memory', 'r+');
+                    fwrite($stream, $imageContent);
+                    rewind($stream);
+                    $imageContent = $stream;
+                }
+
+                $mimeType = mime_content_type($imageContent);
+                $ext = explode('/', $mimeType)[1];
+                $attr['mime_type'] = $mimeType;
+
+                $tempImagePath = TMP . "temp_student_photo_{$studentId}.{$ext}";
+                file_put_contents($tempImagePath, stream_get_contents($imageContent));
+            } else {
+                // fallback
+                $tempImagePath = ROOT . DS . 'plugins' . DS . 'ReportCard' . DS . 'webroot' . DS . 'img' . DS . 'openemis_logo.png';
+                $attr['mime_type'] = 'image/png';
+            }
+        }
+
+        // Handle institution logo
+        elseif ($attr['displayValue'] === 'Institutions.logo_content') {
+            $institutionId = current(Hash::extract($extra['vars'], 'Institutions.id'));
+            if (!empty($imageContent)) {
+                if (!is_resource($imageContent)) {
+                    $stream = fopen('php://memory', 'r+');
+                    fwrite($stream, $imageContent);
+                    rewind($stream);
+                    $imageContent = $stream;
+                }
+
+                $mimeType = mime_content_type($imageContent);
+                $ext = explode('/', $mimeType)[1];
+                $attr['mime_type'] = $mimeType;
+
+                $tempImagePath = TMP . "temp_logo_{$institutionId}.{$ext}";
+                file_put_contents($tempImagePath, stream_get_contents($imageContent));
+            } else {
+                $tempImagePath = ROOT . DS . 'plugins' . DS . 'ReportCard' . DS . 'webroot' . DS . 'img' . DS . 'openemis_logo.png';
+                $attr['mime_type'] = 'image/png';
+            }
+        }
+
+        $this->renderImage($objSpreadsheet, $objWorksheet, $objCell, $cellCoordinate, $tempImagePath, $attr);
+
+        // Clear placeholder text
+        $objWorksheet->getCell($cellCoordinate)->setValue('');
+    }
+
+
 }

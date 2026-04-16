@@ -8,7 +8,7 @@ use Cake\ORM\Query;
 use Cake\ORM\Entity;
 use Cake\ORM\TableRegistry;
 use Cake\Validation\Validator;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Utility\Text;
 use Cake\Core\Configure;
 use App\Model\Traits\MessagesTrait;
@@ -45,18 +45,19 @@ class AssessmentItemResultsTable extends AppTable
     public function validationDefault(Validator $validator): Validator
     {
         $validator = parent::validationDefault($validator);
+        $validator->setProvider('custom', $this);
 
         return $validator
             ->requirePresence('student_id')
-            ->allowEmpty('assessment_id')
+            ->allowEmptyString('assessment_id')
             ->requirePresence('education_subject_id')
             ->requirePresence('education_grade_id')
             ->requirePresence('academic_period_id')
             ->requirePresence('assessment_period_id')
             ->requirePresence('institution_id')
-            ->allowEmpty('marks')
-            ->allowEmpty('marks', 'ruleCheckAssessmentMarks', [
-                'rule' => ['checkAssessmentMarks']
+            ->allowEmptyString('marks')
+            ->add('marks', 'ruleCheckAssessmentMarks', [
+                'rule' => 'checkAssessmentMarks'
             ]);
     }
 
@@ -68,7 +69,7 @@ class AssessmentItemResultsTable extends AppTable
         return $events;
     }*/
 
-    public function beforeSave(Event $event, Entity $entity, ArrayObject $options)
+    public function beforeSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         if ($entity->isNew()) {
             $entity->id = Text::uuid();
@@ -77,7 +78,7 @@ class AssessmentItemResultsTable extends AppTable
         //$this->getAssessmentGrading($entity); // 5664
     }
 
-    public function afterSave(Event $event, Entity $entity, ArrayObject $options)
+    public function afterSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         // delete record if user removes the mark or grading
         $marks = $entity->marks;
@@ -191,7 +192,7 @@ class AssessmentItemResultsTable extends AppTable
     }
 
     // result criteria for indexes will be hide for now.
-    // public function institutionStudentIndexCalculateIndexValue(Event $event, ArrayObject $params)
+    // public function institutionStudentIndexCalculateIndexValue(EventInterface $event, ArrayObject $params)
     // {
     //     $institutionId = $params['institution_id'];
     //     $studentId = $params['student_id'];

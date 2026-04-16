@@ -3,8 +3,8 @@ namespace Attendance\Model\Table;
 
 use ArrayObject;
 use App\Model\Table\ControllerActionTable;
-use Cake\Event\Event;
-use Cake\Network\Request;
+use Cake\Event\EventInterface;
+use Cake\Http\ServerRequest;
 use Cake\ORM\Query;
 use Cake\ORM\Entity;
 use Cake\ORM\TableRegistry;
@@ -52,7 +52,7 @@ class StudentMarkTypeStatusesTable extends ControllerActionTable
         return $validator;
     }*/ 
 
-    public function beforeAction(Event $event)
+    public function beforeAction(EventInterface $event)
     {
 
         $this->field('academic_period_id', ['type' => 'select']);       
@@ -76,17 +76,17 @@ class StudentMarkTypeStatusesTable extends ControllerActionTable
        }
     }
 
-    public function indexBeforeQuery(Event $event, Query $query)
+    public function indexBeforeQuery(EventInterface $event, Query $query)
     {
         $query->contain($this->_contain);
     }
 
-    public function viewEditBeforeQuery(Event $event, Query $query)
+    public function viewEditBeforeQuery(EventInterface $event, Query $query)
     {
         $query->contain($this->_contain);
     }
 
-	public function addBeforeSave(Event $event, Entity $entity, ArrayObject $data, ArrayObject $extra)
+	public function addBeforeSaveBkp(EventInterface $event, Entity $entity, ArrayObject $data, ArrayObject $extra)
 	{   
 		if(!empty($entity->education_grades) && !empty($entity->academic_period_id) && !empty($entity->student_attendance_mark_type_id) && !empty($entity->date_enabled)) {
 			$educationGrades = [];
@@ -114,19 +114,55 @@ class StudentMarkTypeStatusesTable extends ControllerActionTable
 			}	
 		}
 	}
+
+
+    //POCOR-9353
+    public function beforeSave(EventInterface $event, Entity $entity, ArrayObject $options)
+    {  
+        if (!empty($entity->education_grades) 
+            && !empty($entity->academic_period_id) 
+            && !empty($entity->student_attendance_mark_type_id) 
+            && !empty($entity->date_enabled)) {
+
+            $educationGrades = [];
+            foreach ($entity->education_grades as $educationGrade) {
+                $educationGrades[] = $educationGrade->id;   
+            }
+
+            $existingStatusCount = $this->find()
+                ->innerJoinWith('StudentMarkTypeStatusGrades')
+                ->where([
+                    $this->aliasField('academic_period_id') => $entity->academic_period_id,
+                    'StudentMarkTypeStatusGrades.education_grade_id IN' => $educationGrades,
+                    $this->aliasField('date_enabled <=') => $entity->date_disabled,
+                    $this->aliasField('date_disabled >=') => $entity->date_enabled,
+                ])
+                ->count();
+
+            if ($existingStatusCount) {
+                $message = __('Attendance for the selected Education Grade already added.');
+                $this->Alert->error($message, ['type' => 'string', 'reset' => true]);
+                // stop saving entity
+                $event->stopPropagation();
+                return false;
+            }
+        }
+
+        return $entity; // continue save if all ok
+    }
 	
-	public function addEditAfterAction(Event $event, Entity $entity, ArrayObject $extra)
+	public function addEditAfterAction(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
-		$AcademicPeriod = TableRegistry::get('AcademicPeriod.AcademicPeriods');
+		$AcademicPeriod = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
 		$academicPeriodId = !is_null($entity->academic_period_id) ? $entity->academic_period_id : $AcademicPeriod->getCurrent();	
         list($educationGradeOptions) = array_values($this->getSelectOptions($academicPeriodId));
         $this->fields['education_grades']['options'] = $educationGradeOptions;
     }
 	
-    // public function onUpdateFieldAcademicPeriodId(Event $event, array $attr, $action, Request $request)
-    public function onUpdateFieldAcademicPeriodId(Event $event, array $attr, $action)
+    // public function onUpdateFieldAcademicPeriodId(EventInterface $event, array $attr, $action, Request $request)
+    public function onUpdateFieldAcademicPeriodId(EventInterface $event, array $attr, $action)
     {
-        $AcademicPeriods = TableRegistry::get('AcademicPeriod.AcademicPeriods');
+        $AcademicPeriods = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
         $periodOptions = $AcademicPeriods->getYearList();
 				
         $attr['type'] = 'select';
@@ -137,10 +173,10 @@ class StudentMarkTypeStatusesTable extends ControllerActionTable
         return $attr;
     }
 
-    // public function onUpdateFieldStudentAttendanceMarkTypeId(Event $event, array $attr, $action, Request $request)
-    public function onUpdateFieldStudentAttendanceMarkTypeId(Event $event, array $attr, $action)
+    // public function onUpdateFieldStudentAttendanceMarkTypeId(EventInterface $event, array $attr, $action, Request $request)
+    public function onUpdateFieldStudentAttendanceMarkTypeId(EventInterface $event, array $attr, $action)
     {
-        $StudentAttendanceMarkTypes = TableRegistry::get('Attendance.StudentAttendanceMarkTypes');
+        $StudentAttendanceMarkTypes = TableRegistry::getTableLocator()->get('Attendance.StudentAttendanceMarkTypes');
         $studentAttendanceMarkTypesOptions = $StudentAttendanceMarkTypes
                                                 ->find( 'list', 
                                                 ['keyField' => 'id',
@@ -159,19 +195,20 @@ class StudentMarkTypeStatusesTable extends ControllerActionTable
     {
         //Return all required options and their key      
 
-        $EducationGrades = TableRegistry::get('Education.EducationGrades');
+        $EducationGrades = TableRegistry::getTableLocator()->get('Education.EducationGrades');
         $educationGradeOptions = $EducationGrades
             ->find('list', ['keyField' => 'id', 'valueField' => 'name'])
             ->find('visible')
             ->find('order')
 			->contain(['EducationProgrammes.EducationCycles.EducationLevels.EducationSystems'])
             ->where(['EducationSystems.academic_period_id' => $academicPeriodId])
+            ->order([$EducationGrades->aliasField('id') => 'DESC'])
 			->toArray();
         $selectedEducationGrade = key($educationGradeOptions);
         return compact('educationGradeOptions', 'selectedEducationGrade');
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize=true) {
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize=true) {
         if ($field == 'student_attendance_mark_type_id') {
             return __('Student Attendance Mark Types');
         }elseif ($field == 'date_disabled') {

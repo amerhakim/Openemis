@@ -1,14 +1,14 @@
 <?php
 namespace Guardian\Controller;
 
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Utility\Inflector;
 
 use Profile\Controller\CommentsController as BaseController;
 
 class GuardianCommentsController extends BaseController
 {
-    public function beforeFilter(Event|\Cake\Event\EventInterface $event)
+    public function beforeFilter(EventInterface $event)
     {
         $page = $this->Page;
         $session = $this->request->getSession();

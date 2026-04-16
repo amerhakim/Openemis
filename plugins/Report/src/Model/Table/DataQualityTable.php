@@ -4,7 +4,7 @@ namespace Report\Model\Table;
 use ArrayObject;
 use Cake\ORM\Entity;
 use Cake\ORM\Query;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Http\ServerRequest;
 use App\Model\Table\AppTable;
 use App\Model\Traits\OptionsTrait;
@@ -30,7 +30,7 @@ class DataQualityTable extends AppTable {
 		$this->addBehavior('Report.ReportList');
 	}
 
-	public function beforeAction(Event $event) {
+	public function beforeAction(EventInterface $event) {
 		$controllerName = $this->controller->getName();
 		$reportName = __('Data Quality');
 		$this->controller->Navigation->substituteCrumb($this->getAlias(), $reportName);
@@ -44,12 +44,12 @@ class DataQualityTable extends AppTable {
 		//$this->ControllerAction->field('format');
 	}
 
-	/*public function onUpdateFieldFeature(Event $event, array $attr, $action, Request $request) {
+	/*public function onUpdateFieldFeature(EventInterface $event, array $attr, $action, Request $request) {
 		$attr['options'] = $this->controller->getFeatureOptions($this->alias());
 		return $attr;
 	}*/
 
-	public function onUpdateFieldFeature(Event $event, array $attr, $action, ServerRequest $request)
+	public function onUpdateFieldFeature(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if ($action == 'add') {
             $attr['options'] = $this->controller->getFeatureOptions($this->getAlias());
@@ -63,7 +63,7 @@ class DataQualityTable extends AppTable {
         }
     }
 
-    /*public function addAfterAction(Event $event, Entity $entity)
+    /*public function addAfterAction(EventInterface $event, Entity $entity)
     {
     	if ($entity->has('feature')) {
             $feature = $entity->feature;
@@ -79,7 +79,7 @@ class DataQualityTable extends AppTable {
     }*/
 
     //POCOR-7211
-    public function addBeforeAction(Event $event)
+    public function addBeforeAction(EventInterface $event)
     {
         $this->ControllerAction->field('academic_period_id', ['type' => 'hidden']);
         $this->ControllerAction->field('area_level_id', ['type' => 'hidden']);
@@ -93,11 +93,11 @@ class DataQualityTable extends AppTable {
      * add academic period id
      * POCOR-7211
      */
-    public function onUpdateFieldAcademicPeriodId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldAcademicPeriodId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
     	if (isset($this->request->getData($this->getAlias())['feature'])) {
             $feature = $this->request->getData($this->getAlias())['feature'];
-            if (in_array($feature,['Report.EnrollmentOutliers','Report.AgeOutliers'])){
+            if (in_array($feature,['Report.EnrollmentOutliers','Report.AgeOutliers','Report.StaffWithMissingQualificationReport'])){
             	$AcademicPeriodTable = TableRegistry::getTableLocator()->get('AcademicPeriod.AcademicPeriods');
                 $academicPeriodOptions = $AcademicPeriodTable->getYearList();
                 $currentPeriod = $AcademicPeriodTable->getCurrent();
@@ -113,15 +113,15 @@ class DataQualityTable extends AppTable {
         }
     }
 
-    public function onUpdateFieldAreaLevelId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldAreaLevelId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if (isset($request->getData()[$this->getAlias()]['feature'])) {
             $feature = $this->request->getData()[$this->getAlias()]['feature'];
 
-            if ((in_array($feature, ['Report.ValidationReport',
+            if ((in_array($feature, ['Report.ValidationReport','Report.StaffWithMissingQualificationReport'
 
             ]))) {
-                $Areas = TableRegistry::get('Area.AreaLevels');
+                $Areas = TableRegistry::getTableLocator()->get('Area.AreaLevels');
                 $entity = $attr['entity'];
 
                 if ($action == 'add') {
@@ -143,16 +143,16 @@ class DataQualityTable extends AppTable {
         return $attr;
     }
 
-    public function onUpdateFieldAreaEducationId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldAreaEducationId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         if (isset($request->getData()[$this->getAlias()]['feature'])) {
             $feature = $this->request->getData()[$this->getAlias()]['feature'];
             $areaLevelId = $this->request->getData()[$this->getAlias()]['area_level_id'];//POCOR-6333
             if ((in_array($feature,
                 [
-                    'Report.ValidationReport',
+                    'Report.ValidationReport', 'Report.StaffWithMissingQualificationReport'
                 ]))) {
-                $Areas = TableRegistry::get('Area.Areas');
+                $Areas = TableRegistry::getTableLocator()->get('Area.Areas');
                 $entity = $attr['entity'];
 
                 if ($action == 'add') {
@@ -184,14 +184,14 @@ class DataQualityTable extends AppTable {
         return $attr;
     }
 
-    public function onUpdateFieldInstitutionId(Event $event, array $attr, $action, ServerRequest $request)
+    public function onUpdateFieldInstitutionId(EventInterface $event, array $attr, $action, ServerRequest $request)
     {
         $areaId = $request->getData()[$this->getAlias()]['area_education_id'];
-        $InstitutionsTable = TableRegistry::get('Institution.Institutions');
+        $InstitutionsTable = TableRegistry::getTableLocator()->get('Institution.Institutions');
         if (isset($this->request->getData()[$this->getAlias()]['feature'])) {
             $feature = $this->request->getData()[$this->getAlias()]['feature'];
 
-            if (in_array($feature, ['Report.ValidationReport',
+            if (in_array($feature, ['Report.ValidationReport', 'Report.StaffWithMissingQualificationReport'
                   ])) {
                 $institutionList = [];
                 if (array_key_exists('institution_type_id', $request->getData()[$this->getAlias()]) && !empty($request->getData()[$this->getAlias()]['institution_type_id'])) {
@@ -219,7 +219,7 @@ class DataQualityTable extends AppTable {
                     $institutionList = $institutionQuery->toArray();
                 } elseif (!$institutionTypeId && array_key_exists('area_education_id', $request->getData()[$this->getAlias()]) && !empty($request->getData()[$this->getAlias()]['area_education_id']) && $areaId != -1) {
                     //Start:POCOR-6818 Modified this for POCOR-6859
-                    $AreaT = TableRegistry::get('areas');
+                    $AreaT = TableRegistry::getTableLocator()->get('Area.Areas'); //POCOR-9262
                     //Level-1
                     $AreaData = $AreaT->find('all',['fields'=>'id'])->where(['parent_id' => $areaId])->toArray();
                     $childArea =[];
@@ -300,16 +300,14 @@ class DataQualityTable extends AppTable {
 
                    $institutionList = $institutionQuery->toArray();
                 }
-
                 if (empty($institutionList)) {
                     $institutionOptions = ['' => $this->getMessage('general.select.noOptions')];
                     $attr['type'] = 'select';
                     $attr['options'] = $institutionOptions;
                     $attr['attr']['required'] = true;
                 } else {
-
                     if (in_array($feature, [
-                        'Report.ValidationReport'
+                        'Report.ValidationReport', 'Report.StaffWithMissingQualificationReport' // POCOR-9312 Added Report.StaffWithMissingQualificationReport
                     ]) && count($institutionList) > 1) {
                         $institutionOptions = ['' => '-- ' . __('Select') . ' --', '-1' => __('All Institutions')] + $institutionList;
                     } else {
@@ -327,7 +325,7 @@ class DataQualityTable extends AppTable {
         }
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize = true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize = true)
     {
         switch ($field) {
             case 'feature':

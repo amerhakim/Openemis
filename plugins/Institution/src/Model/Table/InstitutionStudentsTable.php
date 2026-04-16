@@ -3,7 +3,7 @@ namespace Institution\Model\Table;
 
 use ArrayObject;
 
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\I18n\Time;
 use Cake\Network\Request;
 use Cake\ORM\Entity;
@@ -21,12 +21,18 @@ use App\Model\Table\ControllerActionTable;
 
 class InstitutionStudentsTable extends ControllerActionTable
 {
+
+
 	public function initialize(array $config): void
-    { 
+    {
         parent::initialize($config);
 
         // Associations
         $this->belongsTo('StudentStatuses', ['className' => 'Student.StudentStatuses']);
     }
+
+
+
+
 
 }

@@ -5,7 +5,7 @@ InstitutionStaffAttendancesController.$inject = ['$scope','$timeout' ,'$q', '$wi
 
 function InstitutionStaffAttendancesController($scope,$timeout, $q, $window, $http, UtilsSvc, AlertSvc, AggridLocaleSvc, InstitutionStaffAttendancesSvc) {
     var vm = this;
-    
+
     vm.action = 'view';
     vm.excelUrl = '';
     vm.staffId;
@@ -43,8 +43,9 @@ function InstitutionStaffAttendancesController($scope,$timeout, $q, $window, $ht
     vm.allAttendances = 0;
     vm.allPresentCount = 0;
     vm.allLeaveCount = 0;
-    vm.allLateCount = 0;
-    vm.globalLateCount = 0;
+    vm.allAbsentCount = 0; //POCOR-8135
+    // vm.allLateCount = 0;
+    // vm.globalLateCount = 0;
     // gridOptions
     vm.gridReady = false;
     vm.gridOptions = {
@@ -179,6 +180,7 @@ function InstitutionStaffAttendancesController($scope,$timeout, $q, $window, $ht
     }
 
     vm.changeDay = function() {
+        AlertSvc.reset($scope);
         UtilsSvc.isAppendLoader(true);
         vm.initGrid();
         var dayObj = vm.dayListOptions.find(obj => obj.id == vm.selectedDay);
@@ -199,11 +201,12 @@ function InstitutionStaffAttendancesController($scope,$timeout, $q, $window, $ht
     }
 
     vm.changeShift = function() {
+        AlertSvc.reset($scope);
         UtilsSvc.isAppendLoader(true);
         vm.initGrid();
         var shiftObj = vm.shiftListOptions.find(obj => obj.id == vm.selectedShift);
         vm.gridOptions.context.date = vm.selectedShift;
-        
+
         InstitutionStaffAttendancesSvc.getAllStaffAttendances(vm.getAllStaffAttendancesParams())
         .then(function(allStaffAttendances) {
             vm.setAllStaffAttendances(allStaffAttendances);
@@ -319,11 +322,12 @@ function InstitutionStaffAttendancesController($scope,$timeout, $q, $window, $ht
         vm.totalStaff = 0;
         vm.allAttendances = 0;
         vm.allLeaveCount = 0;
-        vm.allLateCount = 0;
+        vm.allAbsentCount = 0; //POCOR-8135
+        // vm.allLateCount = 0;
         vm.count = 0;
         vm.staffList = staffList;
         vm.totalStaff = staffList.length;
-        vm.lateCountUpdated = false;
+        // vm.lateCountUpdated = false;
         if (staffList.length > 0) {
             angular.forEach(staffList, function(staff) {
                 // for All Days Dashboard
@@ -335,13 +339,18 @@ function InstitutionStaffAttendancesController($scope,$timeout, $q, $window, $ht
                     if (attendance.leave.length > 0) {
                         vm.allLeaveCount = vm.allLeaveCount + 1;
                     }
-                    if (attendance.absence_type_id == 3) {
-                        vm.allLateCount++; //POCOR-8118
+                    //POCOR-8135: start - count absent (no time_in and no leave record)
+                    if (!attendance.time_in && attendance.leave.length === 0) {
+                        vm.allAbsentCount = vm.allAbsentCount + 1;
                     }
+                    //POCOR-8135: end
+                    // if (attendance.absence_type_id == 3) {
+                    //     vm.allLateCount++; //POCOR-8118
+                    // }
                 });
                 // $scope.$apply();
             });
-            
+
             //console.log(vm.allPresentCount);
             //console.log(vm.allLateCount);
             if (vm.allPresentCount == 0) {
@@ -350,13 +359,16 @@ function InstitutionStaffAttendancesController($scope,$timeout, $q, $window, $ht
             if (vm.allLeaveCount == 0) {
                 vm.allLeaveCount = '-';
             }
+            if (vm.allAbsentCount == 0) { //POCOR-8135
+                vm.allAbsentCount = '-';
+            }
             if (vm.allLateCount == 0) {
                 vm.allLateCount = '-';
             }
-            vm.globalLateCount = vm.allLateCount; //POCOR-8118
-            $timeout(function() {
-                vm.allLateCount = vm.globalLateCount; // replace 'NEW VALUE' with the update//POCOR-7255
-            })
+            // vm.globalLateCount = vm.allLateCount; //POCOR-8118
+            // $timeout(function() {
+            //     vm.allLateCount = vm.globalLateCount; // replace 'NEW VALUE' with the update//POCOR-7255
+            // })
         }
   }
 
@@ -383,21 +395,70 @@ function InstitutionStaffAttendancesController($scope,$timeout, $q, $window, $ht
     }
 
     vm.onEditClick = function() {
-        //POCOR-6971[START]
-        if(vm.selectedShift == -1){
-            AlertSvc.info($scope, 'Please select shift');
-            return false;
-        }else{
-            //POCOR-6971[END]
+        var selectedDate = new Date(vm.selectedDayDate);
+        selectedDate.setHours(0, 0, 0, 0);
+
+        InstitutionStaffAttendancesSvc.getConfigItemValue('time_zone').then(function (timeZone) {
+            var now = new Date();
+
+            // 2. Get "Now" in the configured timezone
+            var formatter = new Intl.DateTimeFormat('en-CA', {
+                timeZone: timeZone,
+                year: 'numeric', month: '2-digit', day: '2-digit',
+                hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false
+            });
+
+            var parts = formatter.formatToParts(now);
+            var d = parts.reduce((acc, part) => {
+                if (part.type !== 'literal') acc[part.type] = part.value;
+                return acc;
+            }, {});
+
+            var institutionToday = new Date(d.year, d.month - 1, d.day);
+
+            // --- CONSOLE LOGS FOR TESTING ---
+            // console.log("--- Timezone Validation Debug ---");
+            // console.log("Configured Timezone:", timeZone);
+            // console.log("Local Browser Time:", now.toString());
+            // console.log("Institution Current Time:", `${d.year}-${d.month}-${d.day} ${d.hour}:${d.minute}:${d.second}`);
+            // console.log("Selected Date for Edit:", selectedDate.toDateString());
+            // console.log("Institution 'Today' Limit:", institutionToday.toDateString());
+            // console.log("Is Future Date?:", selectedDate > institutionToday);
+            // console.log("---------------------------------");
+
+            if (selectedDate > institutionToday) {
+                // Check if $scope exists before calling alert to prevent the 'class' error
+                if ($scope) {
+                    console.warn('Future dates cannot be edited');
+                    AlertSvc.warning($scope, 'Future dates cannot be edited');
+                } else {
+                    console.warn('AlertSvc failed: $scope is undefined');
+                }
+                return false;
+            }
+
+            if (vm.selectedShift == -1) {
+                AlertSvc.warning($scope, 'Please select shift');
+                return false;
+            }
+
+            // Logic for successful edit
             vm.action = 'edit';
             vm.gridOptions.context.ownEdit = vm.ownEdit;
             vm.gridOptions.context.otherEdit = vm.otherEdit;
-            vm.gridOptions.context.permissionStaffId = vm.permissionStaffId;  
+            vm.gridOptions.context.permissionStaffId = vm.permissionStaffId;
             vm.gridOptions.context.action = vm.action;
             vm.setColumnDef();
             AlertSvc.info($scope, 'Attendance will be saved automatically.');
-        }
+
+
+        }).catch(function (err) {
+            console.error("Timezone config missing or error:", err);
+        });
     };
+
+
+
 
     vm.onBackClick = function() {
         // vm.setAllStaffAttendances(vm.staffList); //POCOR-7255 comment this line
@@ -410,12 +471,12 @@ function InstitutionStaffAttendancesController($scope,$timeout, $q, $window, $ht
         .then(function(allStaffAttendances) {
             vm.setAllStaffAttendances(allStaffAttendances);
             // Update the allLateCount variable with the new data
-            vm.allLateCount = 0;
-            for (var i = 0; i < allStaffAttendances.length; i++) {
-                if (allStaffAttendances[i].lateCount) {
-                vm.allLateCount += parseInt(allStaffAttendances[i].lateCount);
-                }
-            }
+            // vm.allLateCount = 0;
+            // for (var i = 0; i < allStaffAttendances.length; i++) {
+            //     if (allStaffAttendances[i].lateCount) {
+            //     vm.allLateCount += parseInt(allStaffAttendances[i].lateCount);
+            //     }
+            // }
         });
         //console.log('hello')
     };

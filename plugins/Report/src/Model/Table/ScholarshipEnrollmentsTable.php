@@ -4,7 +4,7 @@ namespace Report\Model\Table;
 use ArrayObject;
 use Cake\ORM\Entity;
 use Cake\ORM\Query;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\ORM\TableRegistry;
 use Cake\Network\Request;
 use App\Model\Table\AppTable;
@@ -36,10 +36,10 @@ class ScholarshipEnrollmentsTable extends AppTable
         $this->addBehavior('Report.ReportList');
     }
 
-    public function onExcelBeforeQuery(Event $event, ArrayObject $settings, Query $query) 
+    public function onExcelBeforeQuery(EventInterface $event, ArrayObject $settings, Query $query) 
     {
-        $RecipientAcademicStandings = TableRegistry::get('Scholarship.RecipientAcademicStandings');
-        $Semesters = TableRegistry::get('Scholarship.Semesters');
+        $RecipientAcademicStandings = TableRegistry::getTableLocator()->get('Scholarship.RecipientAcademicStandings');
+        $Semesters = TableRegistry::getTableLocator()->get('Scholarship.Semesters');
         $requestData = json_decode($settings['process']['params']);
         $academicPeriodId = $requestData->academic_period_id;
         $financialAssistanceType = $requestData->scholarship_financial_assistance_type_id;
@@ -119,11 +119,11 @@ class ScholarshipEnrollmentsTable extends AppTable
                     ]
                 ],
             ])
-            ->leftJoin([$RecipientAcademicStandings->alias() => $RecipientAcademicStandings->table()], [
+            ->leftJoin([$RecipientAcademicStandings->getAlias() => $RecipientAcademicStandings->getTable()], [
                 $RecipientAcademicStandings->aliasField('recipient_id'). ' = ' .$this->aliasField('applicant_id'),
                 $RecipientAcademicStandings->aliasField('scholarship_id'). ' = ' .$this->aliasField('scholarship_id'),
             ])
-            ->leftJoin([$Semesters->alias() => $Semesters->table()], [
+            ->leftJoin([$Semesters->getAlias() => $Semesters->getTable()], [
                 $RecipientAcademicStandings->aliasField('scholarship_semester_id'). ' = ' .$Semesters->aliasField('id'),
             ])
             ->where([
@@ -144,7 +144,7 @@ class ScholarshipEnrollmentsTable extends AppTable
             ]);
     }
 
-   public function onExcelUpdateFields(Event $event, ArrayObject $settings, ArrayObject $fields) 
+   public function onExcelUpdateFields(EventInterface $event, ArrayObject $settings, ArrayObject $fields) 
    {
        $newFields = [];
         $newFields[] = [

@@ -3,11 +3,12 @@ namespace Student\Model\Table;
 
 use ArrayObject;
 
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\Network\Request;
 use Cake\ORM\Entity;
 use Cake\ORM\Query;
 use Cake\ORM\TableRegistry;
+use Cake\Validation\Validator;
 
 use App\Model\Table\ControllerActionTable;
 
@@ -31,20 +32,28 @@ class StudentBehaviourCategoriesTable extends ControllerActionTable
     }
     //POCOR-8866 start
 
-    // public function beforeAction(Event $event, ArrayObject $extra)
-    // {
-    //    $this->field('behaviour_classification_id', ['after' => 'editable', 'type' => 'select']);
-    // }
+    public function validationDefault(Validator $validator): Validator
+    {
+        $validator->setProvider('custom', $this);
+        $validator = parent::validationDefault($validator);
+        return $validator
+            ->requirePresence('behaviour_classification_id');
+    }
 
-    // public function addEditBeforeAction(Event $event, ArrayObject $extra)
-    // {
-    //     $this->field('behaviour_classification_id', ['after' => 'name']);
-    // }
+    public function beforeAction(EventInterface $event, ArrayObject $extra)
+    {
+       $this->field('behaviour_classification_id', ['after' => 'editable', 'type' => 'select']);
+    }
 
-    // public function viewBeforeAction(Event $event, ArrayObject $extra)
-    // {
-    //     $this->field('behaviour_classification_id', ['after' => 'name']);
-    // }
+    public function addEditBeforeAction(EventInterface $event, ArrayObject $extra)
+    {
+        $this->field('behaviour_classification_id', ['after' => 'name']);
+    }
+
+    public function viewBeforeAction(EventInterface $event, ArrayObject $extra)
+    {
+        $this->field('behaviour_classification_id', ['after' => 'name']);
+    }
 
     //POCOR-8866 end
     public function getUnusedStudentBehaviourCategories($id)
@@ -70,10 +79,27 @@ class StudentBehaviourCategoriesTable extends ControllerActionTable
         return $unusedList;
     }
 
+    public function onUpdateFieldBehaviourClassificationId(EventInterface $event, array $attr, $action)
+    {
+        $BehaviourClassifications = TableRegistry::getTableLocator()->get('Student.BehaviourClassifications');
+        $BehaviourClassificationsOptions = $BehaviourClassifications
+                                                ->find( 'list', 
+                                                ['keyField' => 'id',
+                                                'valueField' => 'name'])
+                                                ->all()
+                                                ->toArray();
+        $attr['type'] = 'select';
+
+        $attr['placeholder'] = __('-- Select -- ');
+        $attr['options'] = $BehaviourClassificationsOptions;
+        
+        return $attr;
+    }
+
     /**
      * POCOR-7196
     **/ 
-    public function onBeforeDelete(Event $event, Entity $entity, ArrayObject $extra)
+    public function onBeforeDelete(EventInterface $event, Entity $entity, ArrayObject $extra)
     {
 
         if($this->checkStudentRecords($entity)) {
@@ -89,7 +115,7 @@ class StudentBehaviourCategoriesTable extends ControllerActionTable
     public function checkStudentRecords($entity)
     {
         $categoryId = $entity->id ?? 0;
-        $behaviorCategory = TableRegistry::getTableLocator()->get('student_behaviours');
+        $behaviorCategory = TableRegistry::getTableLocator()->get('Student.StudentBehaviours');
 
         $data = $behaviorCategory->find()->where(['student_behaviour_category_id'=>$categoryId])->count(); 
         if($data > 0)
@@ -100,20 +126,20 @@ class StudentBehaviourCategoriesTable extends ControllerActionTable
         }
     }
 
-    public function beforeSave(Event $event, Entity $entity, ArrayObject $options)
+    public function beforeSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         $connection = $this->getConnection();
         $connection->getDriver()->enableAutoQuoting();
         $connection->execute('SET FOREIGN_KEY_CHECKS = 0');
     }
 
-    public function beforeDelete(Event $event, Entity $entity)
+    public function beforeDelete(EventInterface $event, Entity $entity)
     {
         $connection = $this->getConnection();
         $connection->getDriver()->enableAutoQuoting();
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize = true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize = true)
     {
         switch ($field) {
             case 'modified':

@@ -3,7 +3,7 @@ namespace CustomField\Model\Behavior;
 
 use ArrayObject;
 use Cake\ORM\Entity;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use CustomField\Model\Behavior\RenderBehavior;
 
 class RenderCheckboxBehavior extends RenderBehavior
@@ -13,7 +13,7 @@ class RenderCheckboxBehavior extends RenderBehavior
         parent::initialize($config);
     }
 
-    public function onGetCustomCheckboxElement(Event $event, $action, $entity, $attr, $options = [])
+    public function onGetCustomCheckboxElement(EventInterface $event, $action, $entity, $attr, $options = [])
     {
         $value = '';
 
@@ -68,11 +68,23 @@ class RenderCheckboxBehavior extends RenderBehavior
                 $html .= $form->checkbox("$fieldPrefix.number_value.$key", $option);
                 $unlockFields[] = "$fieldPrefix.number_value.$key";
                 $html .= '<label class="selection-label" style="padding:0 20px 0 0!important;">'. $value .'</label>';//POCOR-7950
-
                 $html .= '</div>';
             }
             $html .= $form->hidden($fieldPrefix.".".$attr['attr']['fieldKey'], ['value' => $fieldId]);
             $unlockFields[] = $fieldPrefix.".".$attr['attr']['fieldKey'];
+
+            //POCOR-6233: start - detect validation error on this checkbox field so the template can show inline error
+            $seq = $attr['attr']['seq'];
+            $fieldError = null;
+            if (method_exists($entity, 'getErrors')) {
+                $entityErrors = $entity->getErrors();
+                if (isset($entityErrors['custom_field_values'][$seq]['number_value'])) {
+                    $errs = $entityErrors['custom_field_values'][$seq]['number_value'];
+                    $fieldError = is_array($errs) ? reset($errs) : $errs;
+                }
+            }
+            $attr['error'] = $fieldError;
+            //POCOR-6233: end
 
             $attr['output'] = $html;
             $value = $event->getSubject()->renderElement('CustomField.Render/'.$fieldType, ['attr' => $attr]);
@@ -83,7 +95,7 @@ class RenderCheckboxBehavior extends RenderBehavior
         return $value;
     }
 
-    public function processCheckboxValues(Event $event, Entity $entity, ArrayObject $data, ArrayObject $settings)
+    public function processCheckboxValues(EventInterface $event, Entity $entity, ArrayObject $data, ArrayObject $settings)
     {
         $settings['valueKey'] = 'number_value';
 

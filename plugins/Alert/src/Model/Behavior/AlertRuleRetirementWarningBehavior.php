@@ -8,14 +8,14 @@ use Alert\Model\Behavior\AlertRuleBehavior;
 use Cake\ORM\TableRegistry;
 use Cake\ORM\Entity;
 use Cake\Network\Request;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 
 class AlertRuleRetirementWarningBehavior extends AlertRuleBehavior
 {
     protected $_defaultConfig = [
         'feature' => 'RetirementWarning',
         'name' => 'Retirement Warning',
-        'method' => 'Email',
+        'method' => ['Email','SMS'], // POCOR-8286
         'threshold' => [
             'value' => [
                 'type' => 'integer',
@@ -56,7 +56,7 @@ class AlertRuleRetirementWarningBehavior extends AlertRuleBehavior
             '${institution.postal_code}' => 'Institution postal code.',
             '${institution.contact_person}' => 'Institution contact person.',
             '${institution.telephone}' => 'Institution telephone number.',
-            '${institution.fax}' => 'Institution fax number.',
+//            '${institution.fax}' => 'Institution fax number.',
             '${institution.email}' => 'Institution email.',
             '${institution.website}' => 'Institution website.',
         ]
@@ -67,7 +67,7 @@ class AlertRuleRetirementWarningBehavior extends AlertRuleBehavior
         parent::initialize($config);
     }
 
-    public function beforeMarshal(Event $event, ArrayObject $data, ArrayObject $options)
+    public function beforeMarshal(EventInterface $event, ArrayObject $data, ArrayObject $options)
     {
         $model = $this->_table;
         if (isset($data['feature']) && !empty($data['feature']) && $data['feature'] == $this->alertRule) {
@@ -83,12 +83,12 @@ class AlertRuleRetirementWarningBehavior extends AlertRuleBehavior
         }
     }
 
-    public function onRetirementWarningSetupFields(Event $event, Entity $entity)
+    public function onRetirementWarningSetupFields(EventInterface $event, Entity $entity)
     {
         $this->onAlertRuleSetupFields($event, $entity);
     }
 
-    public function onGetRetirementWarningThreshold(Event $event, Entity $entity)
+    public function onGetRetirementWarningThreshold(EventInterface $event, Entity $entity)
     {
         $thresholdData = json_decode($entity->threshold, true);
         return $thresholdData['value'];

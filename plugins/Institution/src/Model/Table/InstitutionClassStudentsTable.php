@@ -2,7 +2,7 @@
 namespace Institution\Model\Table;
 
 use ArrayObject;
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\ORM\Query;
 use Cake\ORM\Entity;
 use Cake\ORM\TableRegistry;
@@ -83,6 +83,15 @@ class InstitutionClassStudentsTable extends AppTable
             'StudentOutcomes' => ['index'],
             'AssessmentItemStudentExemptions' => ['index', 'edit'], // POCOR-8224
         ]);
+        $this->addBehavior('Configuration.CallWebhook', // POCOR-9403
+            [
+                'entity_create' => 'class_student_create',
+                'entity_delete' => 'class_student_delete',
+                'entity_update' => 'class_student_update',
+                'table_alias' => 'Institution.InstitutionClassStudents',
+                'contain' => []
+            ]
+        ); // for webhook
     }
 
     public function implementedEvents(): array
@@ -92,7 +101,7 @@ class InstitutionClassStudentsTable extends AppTable
         return $events;
     }
 
-    public function studentsAfterSave(Event $event, $student)
+    public function studentsAfterSave(EventInterface $event, $student)
     {
         if ($student->isNew()) {
             if ($this->StudentStatuses->get($student->student_status_id)->code == 'CURRENT') {
@@ -159,7 +168,7 @@ class InstitutionClassStudentsTable extends AppTable
         }
     }
 
-    public function onExcelBeforeGenerate(Event $event, ArrayObject $settings)
+    public function onExcelBeforeGenerate(EventInterface $event, ArrayObject $settings)
     {
         $this->institution_class_id = $settings['class_id'];
         $this->institution_id = $settings['institution_id'];
@@ -185,7 +194,7 @@ class InstitutionClassStudentsTable extends AppTable
         $settings['file'] = str_replace($this->getAlias(), str_replace(' ', '_', $institution_code) . '-' . str_replace(' ', '_', $className) . '_Results', $settings['file']);
     }
 
-    public function onExcelBeforeStart(Event $event, ArrayObject $settings, ArrayObject $sheets)
+    public function onExcelBeforeStart(EventInterface $event, ArrayObject $settings, ArrayObject $sheets)
     {
         $classId = $settings['class_id'];
         $assessmentId = $settings['assessment_id'];
@@ -273,7 +282,7 @@ class InstitutionClassStudentsTable extends AppTable
         $this->i = 1;
     }
 
-    public function onExcelUpdateFields(Event $event, ArrayObject $settings, ArrayObject $originalField)
+    public function onExcelUpdateFields(EventInterface $event, ArrayObject $settings, ArrayObject $originalField)
     {
         $assessmentId = $this->assessment_id;
         $academicPeriodId = $this->academic_period_id;
@@ -408,7 +417,7 @@ class InstitutionClassStudentsTable extends AppTable
         $originalField->exchangeArray($fields);
     }
 
-    public function onExcelBeforeQuery(Event $event, ArrayObject $settings, $query)
+    public function onExcelBeforeQuery(EventInterface $event, ArrayObject $settings, $query)
     {
 //        $enrolledStatus = self::getDynamicTableInstance('Student.StudentStatuses')->getIdByCode('CURRENT');
         $sheet = $settings['sheet'];
@@ -492,20 +501,20 @@ class InstitutionClassStudentsTable extends AppTable
         }
     }
 
-    public function beforeSave(Event $event, Entity $entity, ArrayObject $options)
+    public function beforeSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         if ($entity->isNew()) {
             $entity->id = Text::uuid();
         }
     }
 
-    public function afterSave(Event $event, Entity $entity, ArrayObject $options)
+    public function afterSave(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         if($entity->isNew() || $entity->getDirty('student_status_id')) {
-            $id = $entity->institution_class_id;
-            $countMale = $this->getMaleCountByClass($id);
-            $countFemale = $this->getFemaleCountByClass($id);
-            $this->InstitutionClasses->updateAll(['total_male_students' => $countMale, 'total_female_students' => $countFemale], ['id' => $id]);
+            $institution_class_id = $entity->institution_class_id;
+            $countMale = $this->getMaleCountByClass($institution_class_id);
+            $countFemale = $this->getFemaleCountByClass($institution_class_id);
+            $this->InstitutionClasses->updateAll(['total_male_students' => $countMale, 'total_female_students' => $countFemale], ['id' => $institution_class_id]);
         }
 
         $listeners = [
@@ -514,7 +523,7 @@ class InstitutionClassStudentsTable extends AppTable
         $this->dispatchEventToModels('Model.InstitutionClassStudents.afterSave', [$entity], $this, $listeners);
     }
 
-    public function onExcelRenderSubject(Event $event, Entity $entity, array $attr)
+    public function onExcelRenderSubject(EventInterface $event, Entity $entity, array $attr)
     {
         $studentId = $entity->student_id;
         $classId = $entity->institution_class_id;
@@ -600,7 +609,7 @@ class InstitutionClassStudentsTable extends AppTable
         return $printedResult;
     }
 
-    public function onExcelRenderNationality(Event $event, Entity $entity, array $attr)
+    public function onExcelRenderNationality(EventInterface $event, Entity $entity, array $attr)
     {
         if ($entity->user->nationalities) {
             $nationalities = $entity->user->nationalities;
@@ -614,7 +623,7 @@ class InstitutionClassStudentsTable extends AppTable
         }
     }
 
-    public function onExcelRenderAssessmentPeriodWeightedMark(Event $event, Entity $entity, array $attr)
+    public function onExcelRenderAssessmentPeriodWeightedMark(EventInterface $event, Entity $entity, array $attr)
     {
 //        $marksum = array_sum($this->assessmentMarks);
         $weightsum = array_sum($this->assessmentPeriodWeights);
@@ -641,7 +650,7 @@ class InstitutionClassStudentsTable extends AppTable
         return ' '.$assessmentPeriodWeightedMark;
     }
 
-    public function onExcelRenderTotalWeightedMark(Event $event, Entity $entity, array $attr)
+    public function onExcelRenderTotalWeightedMark(EventInterface $event, Entity $entity, array $attr)
     {
         $totalWeightedMark = $this->totalWeightedMark;
         $this->totalWeightedMark = 0;
@@ -651,7 +660,7 @@ class InstitutionClassStudentsTable extends AppTable
         return ' '.$totalWeightedMark;
     }
 
-    public function onExcelRenderTotalMark(Event $event, Entity $entity, array $attr)
+    public function onExcelRenderTotalMark(EventInterface $event, Entity $entity, array $attr)
     {
         $totalMark = $this->totalMark;
         $this->totalMark = 0;
@@ -729,12 +738,12 @@ class InstitutionClassStudentsTable extends AppTable
         $this->save($entity);
     }
 
-    public function afterDelete(Event $event, Entity $entity, ArrayObject $options)
+    public function afterDelete(EventInterface $event, Entity $entity, ArrayObject $options)
     {
-        $id = $entity->institution_class_id;
-        $countMale = $this->getMaleCountByClass($id);
-        $countFemale = $this->getFemaleCountByClass($id);
-        $this->InstitutionClasses->updateAll(['total_male_students' => $countMale, 'total_female_students' => $countFemale], ['id' => $id]);
+        $institution_class_id = $entity->institution_class_id;
+        $countMale = $this->getMaleCountByClass($institution_class_id);
+        $countFemale = $this->getFemaleCountByClass($institution_class_id);
+        $this->InstitutionClasses->updateAll(['total_male_students' => $countMale, 'total_female_students' => $countFemale], ['id' => $institution_class_id]);
 
         $listeners = [
             self::getDynamicTableInstance('Institution.InstitutionCompetencyResults'),
@@ -962,31 +971,80 @@ class InstitutionClassStudentsTable extends AppTable
             ->order([
                 $Users->aliasField('first_name'), $Users->aliasField('last_name')
             ]);
+        if (!empty($row['InstitutionStudentsReportCards']['report_card_id'])) {
+            $reportCardId = $row['InstitutionStudentsReportCards']['report_card_id'];
+        }
 
+        // Get the report card start/end date
+        $reportCardEntity = $ReportCards->find()
+            ->select([
+                $ReportCards->aliasField('start_date'),
+                $ReportCards->aliasField('end_date'),
+                $ReportCards->aliasField('overall_result')
+            ])
+            ->where([
+                $ReportCards->aliasField('id') => $reportCardId
+            ])
+            ->all();
+        // POCOR-9233 start
+        $ReportCardSubjects = self::getDynamicTableInstance('ReportCard.ReportCardSubjects');
+        $reportCardSubjectsEntity = $ReportCardSubjects->find()
+            ->select([
+                'education_subject_id'
+            ])
+            ->where([
+                $ReportCardSubjects->aliasField('report_card_id') => $reportCardId
+            ])
+            ->disableHydration()
+            ->all();
+        //POCOR-6501 starts
+        $Assessments = self::getDynamicTableInstance('Assessment.Assessments');
+        $assessmentResults = $Assessments
+            ->find()
+            ->where([
+                $Assessments->aliasField('academic_period_id') => $academicPeriodId,
+                $Assessments->aliasField('education_grade_id') => $educationGradeId
+            ])
+            ->first();
+        $assessment_id = 0;
+        if(!empty($assessmentResults)){
+            $assessment_id = $assessmentResults->id;
+        }//POCOR-6501 ends
         if ($type == 'PRINCIPAL') {
             $query
                 ->select(['comments' => $StudentReportCards->aliasfield('principal_comments')])
-                ->formatResults(function (ResultSetInterface $results) use ($academicPeriodId, $institutionId, $SubjectStudents, $AssessmentItemResults, $educationSubjectId, $ReportCards, $reportCardId, $educationGradeId, $classId) {//add $educationGradeId in params POCOR-6501 // POCOR-6750: added $classId to filter correct data
+                ->formatResults(function (ResultSetInterface $results) use (
+                    $academicPeriodId,
+                    $institutionId,
+                    $SubjectStudents,
+                    $AssessmentItemResults,
+                    $educationSubjectId,
+                    $ReportCards,
+                    $reportCardId,
+                    $educationGradeId,
+                    $classId,
+                    $reportCardEntity,
+                    $reportCardSubjectsEntity,
+                    $assessment_id
+                ) {//add $educationGradeId in params POCOR-6501 // POCOR-6750: added $classId to filter correct data
 
-                    return $results->map(function ($row) use ($academicPeriodId, $institutionId, $SubjectStudents, $AssessmentItemResults, $educationSubjectId, $ReportCards, $reportCardId, $educationGradeId, $classId) {//add $educationGradeId in params POCOR-6501 // POCOR-6750: added $classId to filter correct data
+                    return $results->map(function ($row) use (
+                        $academicPeriodId,
+                        $institutionId,
+                        $SubjectStudents,
+                        $AssessmentItemResults,
+                        $educationSubjectId,
+                        $ReportCards,
+                        $reportCardId,
+                        $educationGradeId,
+                        $classId,
+                        $reportCardEntity,
+                        $reportCardSubjectsEntity,
+                        $assessment_id
+                    ) {//add $educationGradeId in params POCOR-6501 // POCOR-6750: added $classId to filter correct data
 
                         $studentId = $row->student_id;
-                        if (!empty($row['InstitutionStudentsReportCards']['report_card_id'])) {
-                            $reportCardId = $row['InstitutionStudentsReportCards']['report_card_id'];
-                        }
-
-                        // Get the report card start/end date
-                        $reportCardEntity = $ReportCards->find()
-                            ->select([
-                                $ReportCards->aliasField('start_date'),
-                                $ReportCards->aliasField('end_date'),
-                                $ReportCards->aliasField('overall_result')
-                            ])
-                            ->where([
-                                $ReportCards->aliasField('id') => $reportCardId
-                            ])
-                            ->all();
-
+// POCOR-9233 end
                         if (!$reportCardEntity->isEmpty()) {
                             $row->reportCardStartDate = NULL;
                             $row->reportCardEndDate = NULL;
@@ -996,16 +1054,7 @@ class InstitutionClassStudentsTable extends AppTable
                             $row->overallResult = $reportCardEntity->first()['overall_result'];
                         }
                         // To get the report card template subjects
-                        $ReportCardSubjects = self::getDynamicTableInstance('ReportCard.ReportCardSubjects');
-                        $reportCardSubjectsEntity = $ReportCardSubjects->find()
-                            ->select([
-                                'education_subject_id'
-                            ])
-                            ->where([
-                                $ReportCardSubjects->aliasField('report_card_id') => $reportCardId
-                            ])
-                            ->enableHydration(false)
-                            ->all();
+// POCOR-9233 moved up
                         // Check if the student belongs to any subject
                         $subjectStudentsEntities = $SubjectStudents->find()
                             ->select([
@@ -1020,21 +1069,9 @@ class InstitutionClassStudentsTable extends AppTable
                             ->group([
                                 'education_subject_id'
                             ])
-                            ->enableHydration(false)
+                            ->disableHydration() // POCOR-9233
                             ->all();
-                        //POCOR-6501 starts
-                        $Assessments = self::getDynamicTableInstance('Assessment.Assessments');
-                        $assessmentResults = $Assessments
-                                            ->find()
-                                            ->where([
-                                                $Assessments->aliasField('academic_period_id') => $academicPeriodId,
-                                                $Assessments->aliasField('education_grade_id') => $educationGradeId
-                                            ])
-                                            ->first();
-                        $assessment_id = 0;
-                        if(!empty($assessmentResults)){
-                            $assessment_id = $assessmentResults->id;
-                        }//POCOR-6501 ends
+// POCOR-9233 moved up
 
                         // If subjectStudentsEntities is not empty mean the student have a subject
                         if (!$subjectStudentsEntities->isEmpty()) {
@@ -1127,26 +1164,38 @@ class InstitutionClassStudentsTable extends AppTable
         } elseif ($type == 'HOMEROOM_TEACHER') {
             $query
                 ->select(['comments' => $StudentReportCards->aliasfield('homeroom_teacher_comments')])
-                ->formatResults(function (ResultSetInterface $results) use ($academicPeriodId, $institutionId, $SubjectStudents, $AssessmentItemResults, $educationSubjectId, $ReportCards, $reportCardId, $educationGradeId, $classId) {//add $educationGradeId in params POCOR-6501 // POCOR-6750: added $classId to filter correct data
+                ->formatResults(function (ResultSetInterface $results) use ( // POCOR-9233 start
+                    $academicPeriodId,
+                    $institutionId,
+                    $SubjectStudents,
+                    $AssessmentItemResults,
+                    $educationSubjectId,
+                    $ReportCards,
+                    $reportCardId,
+                    $educationGradeId,
+                    $classId,
+                    $reportCardEntity,
+                    $reportCardSubjectsEntity,
+                    $assessment_id
+                ) {//add $educationGradeId in params POCOR-6501 // POCOR-6750: added $classId to filter correct data
 
-                    return $results->map(function ($row) use ($academicPeriodId, $institutionId, $SubjectStudents, $AssessmentItemResults, $educationSubjectId, $ReportCards, $reportCardId, $educationGradeId, $classId) {//add $educationGradeId in params POCOR-6501 // POCOR-6750: added $classId to filter correct data
+                    return $results->map(function ($row) use (
+                        $academicPeriodId,
+                        $institutionId,
+                        $SubjectStudents,
+                        $AssessmentItemResults,
+                        $educationSubjectId,
+                        $ReportCards,
+                        $reportCardId,
+                        $educationGradeId,
+                        $classId,
+                        $reportCardEntity,
+                        $reportCardSubjectsEntity,
+                        $assessment_id
+                    ) {//add $educationGradeId in params POCOR-6501 // POCOR-6750: added $classId to filter correct data // POCOR-9233 end
 
                         $studentId = $row->student_id;
-                        if (!empty($row['InstitutionStudentsReportCards']['report_card_id'])) {
-                            $reportCardId = $row['InstitutionStudentsReportCards']['report_card_id'];
-                        }
-
-                        // Get the report card start/end date
-                        $reportCardEntity = $ReportCards->find()
-                            ->select([
-                                $ReportCards->aliasField('start_date'),
-                                $ReportCards->aliasField('end_date')
-                            ])
-                            ->where([
-                                $ReportCards->aliasField('id') => $reportCardId
-                            ])
-                            ->all();
-
+// POCOR-9233 moved up
                         if (!$reportCardEntity->isEmpty()) {
                             $row->reportCardStartDate = NULL;
                             $row->reportCardEndDate = NULL;
@@ -1154,18 +1203,7 @@ class InstitutionClassStudentsTable extends AppTable
                             $row->reportCardEndDate = $reportCardEntity->first()['end_date'];
                         }
 
-                        // To get the report card template subjects
-                        $ReportCardSubjects = self::getDynamicTableInstance('ReportCard.ReportCardSubjects');
-                        $reportCardSubjectsEntity = $ReportCardSubjects->find()
-                            ->select([
-                                'education_subject_id'
-                            ])
-                            ->where([
-                                $ReportCardSubjects->aliasField('report_card_id') => $reportCardId
-                            ])
-                            ->enableHydration(false)
-                            ->all();
-
+// POCOR-9233 moved up
                         // Check if the student belongs to any subject
                         $subjectStudentsEntities = $SubjectStudents->find()
                             ->select([
@@ -1182,21 +1220,7 @@ class InstitutionClassStudentsTable extends AppTable
                             ])
                             ->enableHydration(false)
                             ->all();
-
-                        //POCOR-6501 starts
-                        $Assessments = self::getDynamicTableInstance('Assessment.Assessments');
-                        $assessmentResults = $Assessments
-                                            ->find()
-                                            ->where([
-                                                $Assessments->aliasField('academic_period_id') => $academicPeriodId,
-                                                $Assessments->aliasField('education_grade_id') => $educationGradeId
-                                            ])
-                                            ->first();
-                        $assessment_id = 0;
-                        if(!empty($assessmentResults)){
-                            $assessment_id = $assessmentResults->id;
-                        }//POCOR-6501 ends
-
+// POCOR-9233 moved up
                         // If subjectStudentsEntities is not empty mean the student have a subject
                         if (!$subjectStudentsEntities->isEmpty()) {
 
@@ -1288,7 +1312,6 @@ class InstitutionClassStudentsTable extends AppTable
         } elseif ($type == 'TEACHER') {
             $ReportCardsComments = self::getDynamicTableInstance('Institution.InstitutionStudentsReportCardsComments');
             $Staff = $ReportCardsComments->Staff;
-
             $query
                 ->select([
                     'comments' => $ReportCardsComments->aliasField('comments'),
@@ -1310,25 +1333,39 @@ class InstitutionClassStudentsTable extends AppTable
                     $Staff->aliasField('id = ') . $ReportCardsComments->aliasField('staff_id')
                 ])
                 ->where([$SubjectStudents->aliasField('institution_subject_id') => $institutionSubjectId])
-                ->formatResults(function (ResultSetInterface $results) use ($academicPeriodId, $institutionId, $SubjectStudents, $AssessmentItemResults, $educationSubjectId, $ReportCards, $reportCardId,$institutionSubjectId, $educationGradeId, $classId) {//add $educationGradeId in params POCOR-6501 // POCOR-6750: added $classId to filter correct data
-                    return $results->map(function ($row) use ($academicPeriodId, $institutionId, $SubjectStudents, $AssessmentItemResults, $educationSubjectId, $ReportCards, $reportCardId,$institutionSubjectId, $educationGradeId, $classId) {//add $educationGradeId in params POCOR-6501 // POCOR-6750: added $classId to filter correct data
+                ->formatResults(function (ResultSetInterface $results) use ( // POCOR-9233 start
+                    $academicPeriodId,
+                    $institutionId,
+                    $SubjectStudents,
+                    $AssessmentItemResults,
+                    $educationSubjectId,
+                    $ReportCards,
+                    $reportCardId,
+                    $institutionSubjectId,
+                    $educationGradeId,
+                    $classId,
+                    $reportCardEntity,
+                    $reportCardSubjectsEntity,
+                    $assessment_id
+                ) {//add $educationGradeId in params POCOR-6501 // POCOR-6750: added $classId to filter correct data
+                    return $results->map(function ($row) use (
+                        $academicPeriodId,
+                        $institutionId,
+                        $SubjectStudents,
+                        $AssessmentItemResults,
+                        $educationSubjectId,
+                        $ReportCards,
+                        $reportCardId,
+                        $institutionSubjectId,
+                        $educationGradeId,
+                        $classId,
+                        $reportCardEntity,
+                        $reportCardSubjectsEntity,
+                        $assessment_id
+                    ) {//add $educationGradeId in params POCOR-6501 // POCOR-6750: added $classId to filter correct data // POCOR-9233 end
 
                         $studentId = $row->student_id;
-                        if (!empty($row['InstitutionStudentsReportCards']['report_card_id'])) {
-                            $reportCardId = $row['InstitutionStudentsReportCards']['report_card_id'];
-                        }
-
-                        // Get the report card start/end date
-                        $reportCardEntity = $ReportCards->find()
-                            ->select([
-                                $ReportCards->aliasField('start_date'),
-                                $ReportCards->aliasField('end_date')
-                            ])
-                            ->where([
-                                $ReportCards->aliasField('id') => $reportCardId
-                            ])
-                            ->all();
-
+// POCOR-9233 moved up
                         if (!$reportCardEntity->isEmpty()) {
                             $row->reportCardStartDate = NULL;
                             $row->reportCardEndDate = NULL;
@@ -1359,20 +1396,7 @@ class InstitutionClassStudentsTable extends AppTable
                         if (!$subjectStudentsEntities->isEmpty()) {
 
                             $studentEntity = $subjectStudentsEntities->first();
-                            //POCOR-6501 starts
-                            $Assessments = self::getDynamicTableInstance('Assessment.Assessments');
-                            $assessmentResults = $Assessments
-                                                ->find()
-                                                ->where([
-                                                    $Assessments->aliasField('academic_period_id') => $academicPeriodId,
-                                                    $Assessments->aliasField('education_grade_id') => $educationGradeId
-                                                ])
-                                                ->first();
-                            $assessment_id = 0;
-                            if(!empty($assessmentResults)){
-                                $assessment_id = $assessmentResults->id;
-                            }//POCOR-6501 ends
-
+// POCOR-9233 moved up
                             // Getting all the subject marks based on report card start/end date
                             //POCOR-9201[START]
                             if ($row->overallResult == 0) {
@@ -1443,8 +1467,377 @@ class InstitutionClassStudentsTable extends AppTable
         return $query;
     }
 
+    //POCOR-9195 -- Updated function to include logic to display only selected subjects and students with no marks
+    // POCOR-9289 stashed
+    public function findExemptStudentsNoMarks(Query $query, array $options): Query
+    {
 
+        // Extract the parameters from the options array
+        $assessment_item_id = preg_replace("/[^a-fA-F0-9\-]/", "", $options['assessment_item_id']);  // Still using assessment_item_id for reference
+        $assessment_period_id = intval($options['assessment_period_id']);
+        $institution_class_id = intval($options['institution_class_id']);
+
+        // Prepare period IDs & names
+        $assessment_period_names_string = null;
+        $assessment_period_ids = [];
+        $selectedSubject = null;
+        $selectedSubjectId = null;
+
+        if (!empty($assessment_item_id)) {
+            $AssessmentItemsTable = self::getDynamicTableInstance('Assessment.AssessmentItems');
+            $result = $AssessmentItemsTable->find()
+                ->select([
+                    'education_subject_id' => 'AssessmentItems.education_subject_id',
+                    'education_subject_name' => 'education_subjects.name'
+                ])
+                ->leftJoin(
+                    ['education_subjects' => 'education_subjects'],
+                    ['education_subjects.id = AssessmentItems.education_subject_id']
+                )
+                ->where(['AssessmentItems.id' => $assessment_item_id])
+                ->first();
+            if ($result) {
+                $nameParts = explode('-', $result->education_subject_name);
+                $selectedSubject = isset($nameParts[1]) ? trim($nameParts[1]) : trim($nameParts[0]);
+                $selectedSubjectId = $result->education_subject_id;
+            }
+        }
+
+
+        //POCOR-9114 -- START Check if the assessment_period_ids are multiple
+        if (!empty($options['assessment_period_combo'])) {
+            $assessment_period_ids = array_filter(
+                array_map('intval', explode('_', $options['assessment_period_combo']))
+            );
+        }
+        //POCOR-9114 -- END
+
+//        Log::debug(print_r([$assessment_item_id, $assessment_period_id, $institution_class_id], true));
+        $where = [
+            'institution_classes.id = ' . $institution_class_id,
+            'student_statuses.code NOT IN ("TRANSFERRED", "WITHDRAWN", "GRADUATED", "PROMOTED", "REPEATED")',
+        ];
+
+        if (!empty($assessment_period_ids)) {
+            $AssessmentItemResults = self::getDynamicTableInstance('Assessment.AssessmentItemResults');
+
+            $markedStudentsRaw = $AssessmentItemResults->find()
+                ->select(['student_id'])
+                ->where([
+                    'education_subject_id' => $selectedSubjectId,
+                    'assessment_period_id IN' => $assessment_period_ids,
+                    'student_id IS NOT' => null
+                ])
+                ->disableHydration()
+                ->toArray();
+            $markedStudentIds = array_unique(array_column($markedStudentsRaw, 'student_id'));
+        }
+
+        // Building the query
+        $query = $query->find('all')
+            ->enableAutoFields()
+            ->leftJoin(
+                ['assessment_item_student_exemptions' => 'assessment_item_student_exemptions'],
+                [
+                    $this->aliasField('student_id') . ' = assessment_item_student_exemptions.student_id',
+                    $this->aliasField('institution_class_id') . ' = assessment_item_student_exemptions.institution_class_id',
+                    $this->aliasField('education_grade_id') . ' = assessment_item_student_exemptions.education_grade_id',
+                    //'assessment_item_student_exemptions.assessment_period_id = ' . $assessment_period_id
+                    'assessment_item_student_exemptions.assessment_period_id IN (' . implode(',', $assessment_period_ids) . ')' //POCOR-9114
+                ]
+            )
+            ->leftJoin(
+                ['assessment_items' => 'assessment_items'],
+                [
+                    //'assessment_items.id = "' . $assessment_item_id . '"',
+                    'assessment_items.id' => $assessment_item_id,
+                    'assessment_item_student_exemptions.assessment_id = assessment_items.assessment_id',
+                    'assessment_item_student_exemptions.education_subject_id = assessment_items.education_subject_id'
+                ]
+            )
+            ->leftJoin(['assessment_periods' => 'assessment_periods'], ['assessment_periods.id = assessment_item_student_exemptions.assessment_period_id'])
+            ->leftJoin(['education_subjects' => 'education_subjects'], ['education_subjects.id = assessment_item_student_exemptions.education_subject_id'])
+            ->innerJoin(
+                ['security_users' => 'security_users'],
+                [$this->aliasField('student_id') . ' = security_users.id']
+            )
+            ->innerJoin(
+                ['institution_classes' => 'institution_classes'],
+                [$this->aliasField('institution_class_id') . ' = institution_classes.id']
+            )
+            ->innerJoin(
+                ['genders' => 'genders'],
+                ['genders.id = security_users.gender_id']
+            )
+            ->innerJoin(
+                ['student_statuses' => 'student_statuses'],
+                [$this->aliasField('student_status_id') . ' = student_statuses.id']
+            )
+            ->where($where)
+            ->andWhere(function ($exp, $q) use ($selectedSubjectId) {
+                return $exp->or_([
+                    'assessment_item_student_exemptions.education_subject_id IS' => null,
+                    'assessment_item_student_exemptions.education_subject_id' => '',
+                    'assessment_item_student_exemptions.education_subject_id' => $selectedSubjectId
+                ]);
+            });
+        // echo "<pre>";print_r($query->sql());die;
+        // echo "<pre>";print_r($markedStudentIds);exit;
+        if (!empty($markedStudentIds)) {
+            $query->andWhere(function ($exp, $q) use ($markedStudentIds) {
+                return $exp->notIn($this->aliasField('student_id'), $markedStudentIds);
+            });
+        }
+        $query->select([
+            'student_id' => $this->aliasField('student_id'),
+            'openemis_no' => 'security_users.openemis_no',
+            'first_name' => 'security_users.first_name',
+            'middle_name' => 'security_users.middle_name',
+            'third_name' => 'security_users.third_name',
+            'last_name' => 'security_users.last_name',
+            'institution_class_id' => $this->aliasField('institution_class_id'),
+            'institution_id' => $this->aliasField('institution_id'),
+            'assessment_id' => 'assessment_item_student_exemptions.assessment_id',
+            'education_subject_id' => 'assessment_item_student_exemptions.education_subject_id',
+            'education_subject_name' => 'education_subjects.name',
+            'assessment_period_id' => 'assessment_item_student_exemptions.assessment_period_id',
+            'assessment_period_name' => 'assessment_periods.name',
+            'institution_class_student_id' => $this->aliasField('id'),
+            'education_grade_id' => $this->aliasField('education_grade_id'),
+            'gender' => 'genders.name',
+            'gender_id' => 'genders.id',
+            'student_status_name' => 'student_statuses.name',
+            'assessment_items.assessment_id',
+            'assessment_items.education_subject_id',
+            'assessment_items.classification',
+            'type' => 'assessment_item_student_exemptions.type',//POCOR-9042
+        ])
+            ->disableHydration();
+//        Log::debug($query->sql());
+        // Format the results
+        $query->formatResults(function (\Cake\Collection\CollectionInterface $results) // POCOR-9289
+        use ($selectedSubject, $assessment_period_names_string) { // POCOR-9289
+            return $results->map(function ($row) use ($selectedSubject, $assessment_period_names_string) { // POCOR-9289
+                $fullName = [];
+                ($row['first_name']) ? $fullName[] = $row['first_name'] : '';
+                ($row['middle_name']) ? $fullName[] = $row['middle_name'] : '';
+                ($row['third_name']) ? $fullName[] = $row['third_name'] : '';
+                ($row['last_name']) ? $fullName[] = $row['last_name'] : '';
+                $row['is_exempt'] = ($row['assessment_id'] && $row['type'] == 1) ? true : false;//POCOR-9042
+                $row['is_unassign'] = ($row['assessment_id'] && $row['type'] == 2) ? true : false;//POCOR-9042
+                $row['is_unassign'] = $row['type'];//POCOR-9042
+
+                $name = implode(' ', $fullName);
+
+                return [
+                    'openemis_no' => $row['openemis_no'],
+                    'name' => $name,
+                    'gender' => __($row['gender']),
+                    'gender_id' => intval($row['gender_id']),
+                    'student_id' => $row['student_id'],
+                    'education_grade_id' => $row['education_grade_id'],
+                    'institution_class_id' => $row['institution_class_id'],
+                    'institution_class_student_id' => $row['institution_class_student_id'],
+                    'assessment_period_id' => $row['assessment_period_id'],
+                    'assessment_item_id' => $row['assessment_id'],  // Use assessment_id now
+                    'is_exempt' => $row['is_exempt'],
+                    'is_unassign' => $row['is_unassign'],//POCOR-9042
+                    'type' => $row['type'],//POCOR-9042
+                    'education_subject_id' => $row['education_subject_id'],
+                    'education_subject_name' => $row['education_subject_name'] ?: $selectedSubject,
+                    'assessment_period_name' => $row['assessment_period_name'] ?: $assessment_period_names_string,
+                    'student_status_name' => __($row['student_status_name'])
+                ];
+            });
+        });
+
+        return $query;
+    }
+
+    //POCOR-9289 -- Updated function to include logic to display only selected subject (one) regardless of marks
     public function findExemptStudents(Query $query, array $options): Query
+    {
+
+        // Extract the parameters from the options array
+        $assessment_item_id = preg_replace("/[^a-fA-F0-9\-]/", "", $options['assessment_item_id']);  // Still using assessment_item_id for reference
+        $assessment_period_id = intval($options['assessment_period_id']);
+        $institution_class_id = intval($options['institution_class_id']);
+        $studentStatusId = intval($options['studentstatus_id']); //POCOR-9428
+        // Prepare period IDs & names
+        $assessment_period_names_string = null;
+        $assessment_period_ids = [];
+        $selectedSubject = null;
+        $selectedSubjectId = null;
+
+        if (!empty($assessment_item_id)) {
+            $AssessmentItemsTable = self::getDynamicTableInstance('Assessment.AssessmentItems');
+            $result = $AssessmentItemsTable->find()
+                ->select([
+                    'education_subject_id' => 'AssessmentItems.education_subject_id',
+                    'education_subject_name' => 'education_subjects.name'
+                ])
+                ->leftJoin(
+                    ['education_subjects' => 'education_subjects'],
+                    ['education_subjects.id = AssessmentItems.education_subject_id']
+                )
+                ->where(['AssessmentItems.id' => $assessment_item_id])
+                ->first();
+            if ($result) {
+                $nameParts = explode('-', $result->education_subject_name);
+                $selectedSubject = isset($nameParts[1]) ? trim($nameParts[1]) : trim($nameParts[0]);
+                $selectedSubjectId = $result->education_subject_id;
+            }
+        }
+
+
+        //POCOR-9114 -- START Check if the assessment_period_ids are multiple
+        if (!empty($options['assessment_period_combo'])) {
+            $assessment_period_ids = array_filter(
+                array_map('intval', explode('_', $options['assessment_period_combo']))
+            );
+        }
+        //POCOR-9114 -- END
+
+//        Log::debug(print_r([$assessment_item_id, $assessment_period_id, $institution_class_id], true));
+        $where = [
+            'institution_classes.id = ' . $institution_class_id,
+            'student_statuses.code NOT IN ("WITHDRAWN", "REPEATED")',
+            $this->aliasField('student_status_id') => $studentStatusId //POCOR-9428
+        ];
+
+        // Building the query
+        $query = $query->find('all')
+            ->enableAutoFields()
+            ->leftJoin(
+                ['assessment_item_student_exemptions' => 'assessment_item_student_exemptions'],
+                [
+                    $this->aliasField('student_id') . ' = assessment_item_student_exemptions.student_id',
+                    $this->aliasField('institution_class_id') . ' = assessment_item_student_exemptions.institution_class_id',
+                    $this->aliasField('education_grade_id') . ' = assessment_item_student_exemptions.education_grade_id',
+                    'assessment_item_student_exemptions.education_subject_id = ' . $selectedSubjectId,
+                    'assessment_item_student_exemptions.assessment_period_id IN (' . implode(',', $assessment_period_ids) . ')' //POCOR-9114
+                ]
+            )
+            ->leftJoin(
+                ['assessment_items' => 'assessment_items'],
+                [
+                    'assessment_items.id = "' . $assessment_item_id . '"', // for debugging
+                    'assessment_item_student_exemptions.assessment_id = assessment_items.assessment_id',
+                    'assessment_item_student_exemptions.education_subject_id = assessment_items.education_subject_id'
+                ]
+            )
+            ->leftJoin(['assessment_periods' => 'assessment_periods'], ['assessment_periods.id = assessment_item_student_exemptions.assessment_period_id'])
+            ->leftJoin(['education_subjects' => 'education_subjects'], ['education_subjects.id = assessment_item_student_exemptions.education_subject_id'])
+            ->innerJoin(
+                ['security_users' => 'security_users'],
+                [$this->aliasField('student_id') . ' = security_users.id']
+            )
+            ->innerJoin(
+                ['institution_subject_students' => 'institution_subject_students'],
+                [
+                    $this->aliasField('student_id') . ' = institution_subject_students.student_id',
+                    $this->aliasField('institution_class_id') . ' = institution_subject_students.institution_class_id',
+                    $this->aliasField('academic_period_id') . ' = institution_subject_students.academic_period_id',
+                    'institution_subject_students.education_subject_id' . ' = ' . $selectedSubjectId, // include only selected subject
+                    $this->aliasField('education_grade_id') . ' = institution_subject_students.education_grade_id',
+                    $this->aliasField('student_status_id') . ' = institution_subject_students.student_status_id',
+                    ]
+            )
+            ->innerJoin(
+                ['institution_classes' => 'institution_classes'],
+                [$this->aliasField('institution_class_id') . ' = institution_classes.id']
+            )
+            ->innerJoin(
+                ['genders' => 'genders'],
+                ['genders.id = security_users.gender_id']
+            )
+            ->innerJoin(
+                ['student_statuses' => 'student_statuses'],
+                [$this->aliasField('student_status_id') . ' = student_statuses.id']
+            )
+            ->where($where)
+            ->andWhere(function ($exp, $q) use ($selectedSubjectId, $assessment_period_ids) {
+                return $exp->or_([
+                    'assessment_item_student_exemptions.education_subject_id = ""',
+                    'assessment_item_student_exemptions.education_subject_id IS NULL',
+                    ['assessment_item_student_exemptions.education_subject_id = ' . $selectedSubjectId,
+                        'assessment_item_student_exemptions.assessment_period_id IN (' . implode(',', $assessment_period_ids) . ')' ]
+                ]);
+            })
+        ;
+//        Log::debug(print_r([
+//            $where,
+//            $assessment_period_ids,
+//            $query->sql()
+//        ], true));
+            $query->select([
+                'student_id' => $this->aliasField('student_id'),
+                'openemis_no' => 'security_users.openemis_no',
+                'first_name' => 'security_users.first_name',
+                'middle_name' => 'security_users.middle_name',
+                'third_name' => 'security_users.third_name',
+                'last_name' => 'security_users.last_name',
+                'institution_class_id' => $this->aliasField('institution_class_id'),
+                'institution_id' => $this->aliasField('institution_id'),
+                'assessment_id' => 'assessment_item_student_exemptions.assessment_id',
+                'education_subject_id' => 'assessment_item_student_exemptions.education_subject_id',
+                'education_subject_name' => 'education_subjects.name',
+                'assessment_period_id' => 'assessment_item_student_exemptions.assessment_period_id',
+                'assessment_period_name' => 'assessment_periods.name',
+                'institution_class_student_id' => $this->aliasField('id'),
+                'education_grade_id' => $this->aliasField('education_grade_id'),
+                'gender' => 'genders.name',
+                'gender_id' => 'genders.id',
+                'student_status_name' => 'student_statuses.name',
+                'assessment_items.assessment_id',
+                'assessment_items.education_subject_id',
+                'assessment_items.classification',
+                'type' => 'assessment_item_student_exemptions.type',//POCOR-9042
+            ])
+            ->disableHydration();
+//        Log::debug($query->sql());
+        // Format the results
+        $query->formatResults(function (\Cake\Collection\CollectionInterface $results) use ($selectedSubject, $assessment_period_names_string) {
+            return $results->map(function ($row) use ($selectedSubject, $assessment_period_names_string) {
+                $fullName = [];
+                ($row['first_name']) ? $fullName[] = $row['first_name'] : '';
+                ($row['middle_name']) ? $fullName[] = $row['middle_name'] : '';
+                ($row['third_name']) ? $fullName[] = $row['third_name'] : '';
+                ($row['last_name']) ? $fullName[] = $row['last_name'] : '';
+                $row['is_exempt'] = ($row['assessment_id'] && $row['type'] == 1) ? true : false;//POCOR-9042
+                $row['is_unassign'] = ($row['assessment_id'] && $row['type'] == 2) ? true : false;//POCOR-9042
+
+
+                $name = implode(' ', $fullName);
+
+                return [
+                    'openemis_no' => $row['openemis_no'],
+                    'name' => $name,
+                    'gender' => __($row['gender']),
+                    'gender_id' => intval($row['gender_id']),
+                    'student_id' => $row['student_id'],
+                    'education_grade_id' => $row['education_grade_id'],
+                    'institution_class_id' => $row['institution_class_id'],
+                    'institution_class_student_id' => $row['institution_class_student_id'],
+                    'assessment_period_id' => $row['assessment_period_id'],
+                    'assessment_item_id' => $row['assessment_id'],  // Use assessment_id now
+                    'is_exempt' => $row['is_exempt'],
+                    'is_unassign' => $row['is_unassign'],//POCOR-9042
+                    'type' => $row['type'],//POCOR-9042
+                    'education_subject_id' => $row['education_subject_id'],
+                    'education_subject_name' => $row['education_subject_name'] ?: $selectedSubject,
+                    'assessment_period_name' => $row['assessment_period_name'] ?: $assessment_period_names_string,
+                    'student_status_name' => __($row['student_status_name'])
+                ];
+            });
+        });
+
+        return $query;
+    }
+    // POCOR-9289 end
+
+
+    public function findExemptStudentsOrg(Query $query, array $options): Query
     {
 
         // Extract the parameters from the options array

@@ -3,7 +3,7 @@ namespace Institution\Model\Table;
 
 use ArrayObject;
 
-use Cake\Event\Event;
+use Cake\Event\EventInterface;
 use Cake\ORM\Query;
 use Cake\ORM\Entity;
 use Cake\Datasource\ResultSetInterface;
@@ -132,7 +132,7 @@ class StaffAppraisalsTable extends ControllerActionTable
             ]);
     }
 
-    public function beforeAction(Event $event, ArrayObject $extra)
+    public function beforeAction(EventInterface $event, ArrayObject $extra)
     {
         if (in_array($this->action, ['view', 'edit', 'delete'])) {
             $modelAlias = 'Staff Appraisals';
@@ -167,7 +167,7 @@ class StaffAppraisalsTable extends ControllerActionTable
         $this->field('institution_id', ['type' => 'hidden', 'value' => $institutionId]);
     }
 
-    public function indexBeforeAction(Event $event, ArrayObject $extra)
+    public function indexBeforeAction(EventInterface $event, ArrayObject $extra)
     {
         $this->setupTabElements();
 
@@ -192,13 +192,13 @@ class StaffAppraisalsTable extends ControllerActionTable
 		// End POCOR-5188
     }
 
-    public function indexBeforeQuery(Event $event, Query $query, ArrayObject $extra)
+    public function indexBeforeQuery(EventInterface $event, Query $query, ArrayObject $extra)
     {
         $query->where([$this->aliasField('staff_id') => $this->staff->id]);
         $this->field('final_score');
     }
 
-    public function afterSaveCommit(Event $event, Entity $entity, ArrayObject $options)
+    public function afterSaveCommit(EventInterface $event, Entity $entity, ArrayObject $options)
     {
         $broadcaster = $this;
         $listeners = [];
@@ -296,7 +296,86 @@ class StaffAppraisalsTable extends ControllerActionTable
         return $query;
     }
 
-    public function onGetFinalScore(Event $event, Entity $entity)
+    /* 
+     * POCOR-9179. calculatin changed
+     * Only include answers in final score if 'params.formula' exists and is valid.
+     * If 'params' is null or does not contain a known formula, the answer is excluded.
+     */
+
+    public function onGetFinalScore(EventInterface $event, Entity $entity)
+    {
+        $institutionStaffAppraisalsId = $entity->id;
+
+        $AppraisalFormsCriteriasScores = $this->AppraisalForms->AppraisalFormsCriteriasScores;
+        $AppraisalScoreAnswers = $this->AppraisalScoreAnswers;
+
+        $results = $this->find()
+            ->select([
+                'answer' => $AppraisalScoreAnswers->aliasField('answer'),
+                'params' => $AppraisalFormsCriteriasScores->aliasField('params')
+            ])
+            ->where([
+                $this->aliasField('id') => $institutionStaffAppraisalsId,
+                $AppraisalFormsCriteriasScores->aliasField('final_score IS NOT NULL')
+            ])
+            ->innerJoin(
+                [$AppraisalFormsCriteriasScores->getAlias() => $AppraisalFormsCriteriasScores->getTable()],
+                $AppraisalFormsCriteriasScores->aliasField('appraisal_form_id') . ' = ' . $this->aliasField('appraisal_form_id')
+            )
+            ->innerJoin(
+                [$AppraisalScoreAnswers->getAlias() => $AppraisalScoreAnswers->getTable()],
+                [
+                    $AppraisalScoreAnswers->aliasField('appraisal_form_id') . ' = ' . $AppraisalFormsCriteriasScores->aliasField('appraisal_form_id'),
+                    $AppraisalScoreAnswers->aliasField('appraisal_criteria_id') . ' = ' . $AppraisalFormsCriteriasScores->aliasField('appraisal_criteria_id'),
+                    $AppraisalScoreAnswers->aliasField('institution_staff_appraisal_id') . ' = ' . $institutionStaffAppraisalsId
+                ]
+            )
+            ->enableHydration(false)
+            ->toArray();
+
+        $sumTotal = 0;
+        $avgTotal = 0;
+        $avgCount = 0;
+
+        /*
+         * POCOR-9179
+         * Only include answers in final score if 'params.formula' exists and is valid.
+         * If 'params' is null or does not contain a known formula, the answer is excluded.
+         */
+        foreach ($results as $row) {
+            $answer = isset($row['answer']) ? floatval($row['answer']) : 0;
+
+            // Skip if params is missing or not usable
+            if (empty($row['params'])) {
+                continue;
+            }
+
+            $params = json_decode($row['params'], true);
+            if (!is_array($params) || empty($params['formula'])) {
+                continue;
+            }
+
+            $formula = strtolower($params['formula']);
+
+            if ($formula === 'sum') {
+                $sumTotal += $answer;
+            } elseif (in_array($formula, ['avg', 'average'])) {
+                $avgTotal += $answer;
+                $avgCount++;
+            }
+        }
+
+        $finalScore = $sumTotal;
+
+        if ($avgCount > 0) {
+            $finalScore += $avgTotal / $avgCount;
+        }
+
+        return $finalScore > 0 ? round($finalScore, 2) : "<i class='fa fa-minus'></i>";
+    }
+
+
+    /*public function onGetFinalScore(EventInterface $event, Entity $entity)
     {
         $institutionStaffAppraisalsId = $entity->id;
         $AppraisalFormsCriteriasScores = $this->AppraisalForms->AppraisalFormsCriteriasScores;
@@ -328,7 +407,7 @@ class StaffAppraisalsTable extends ControllerActionTable
             }
         }
         return $answer;
-    }
+    }*/
 
     private function setupTabElements()
     {
@@ -346,13 +425,13 @@ class StaffAppraisalsTable extends ControllerActionTable
 
 
     //POCOR-6925
-    public function onUpdateFieldAssigneeId(Event $event, $attr, $action, ServerRequest $request) // POCOR-9123
+    public function onUpdateFieldAssigneeId(EventInterface $event, $attr, $action, ServerRequest $request) // POCOR-9123
     {
         if ($action == 'add' || $action == 'edit') {
             $workflowModel = 'Staff > Career > Appraisals';
-            $workflowModelsTable = TableRegistry::get('Workflow.WorkflowModels');
-            $workflowStepsTable = TableRegistry::get('Workflow.WorkflowSteps');
-            $Workflows = TableRegistry::get('Workflow.Workflows');
+            $workflowModelsTable = TableRegistry::getTableLocator()->get('Workflow.WorkflowModels');
+            $workflowStepsTable = TableRegistry::getTableLocator()->get('Workflow.WorkflowSteps');
+            $Workflows = TableRegistry::getTableLocator()->get('Workflow.Workflows');
             $workModelId = $Workflows
                             ->find()
                             ->select(['id'=>$workflowModelsTable->aliasField('id'),
@@ -381,12 +460,12 @@ class StaffAppraisalsTable extends ControllerActionTable
             $institutionId = $institutionId;
             $assigneeOptions = [];
             if (!is_null($stepId)) {
-                $WorkflowStepsRoles = TableRegistry::get('Workflow.WorkflowStepsRoles');
+                $WorkflowStepsRoles = TableRegistry::getTableLocator()->get('Workflow.WorkflowStepsRoles');
                 $stepRoles = $WorkflowStepsRoles->getRolesByStep($stepId);
                 if (!empty($stepRoles)) {
-                    $SecurityGroupUsers = TableRegistry::get('Security.SecurityGroupUsers');
-                    $Areas = TableRegistry::get('Area.Areas');
-                    $Institutions = TableRegistry::get('Institution.Institutions');
+                    $SecurityGroupUsers = TableRegistry::getTableLocator()->get('Security.SecurityGroupUsers');
+                    $Areas = TableRegistry::getTableLocator()->get('Area.Areas');
+                    $Institutions = TableRegistry::getTableLocator()->get('Institution.Institutions');
                     if ($isSchoolBased) {
                         if (is_null($institutionId)) {
                             Log::write('debug', 'Institution Id not found.');
@@ -432,7 +511,7 @@ class StaffAppraisalsTable extends ControllerActionTable
         }
     }
 
-    public function onGetFieldLabel(Event $event, $module, $field, $language, $autoHumanize=true)
+    public function onGetFieldLabel(EventInterface $event, $module, $field, $language, $autoHumanize=true)
     {
         if ($field == 'academic_period_id') {
             return __('Academic Period');
@@ -466,7 +545,7 @@ class StaffAppraisalsTable extends ControllerActionTable
     }
 
     //POCOR-8627 Start
-    public function onExcelRenderDate(Event $event, Entity $entity, $attr)
+    public function onExcelRenderDate(EventInterface $event, Entity $entity, $attr)
     {
         $field = $entity->{$attr['field']};
 
@@ -483,7 +562,7 @@ class StaffAppraisalsTable extends ControllerActionTable
 
     }
 
-    public function onExcelBeforeQuery(Event $event, ArrayObject $settings, $query)
+    public function onExcelBeforeQuery(EventInterface $event, ArrayObject $settings, $query)
     {
         $query->contain([
             'AppraisalPeriods.AcademicPeriods', 'AppraisalForms',
@@ -491,7 +570,7 @@ class StaffAppraisalsTable extends ControllerActionTable
         ]);
     }
 
-    public function onExcelUpdateFields(Event $event, ArrayObject $settings, ArrayObject $fields)
+    public function onExcelUpdateFields(EventInterface $event, ArrayObject $settings, ArrayObject $fields)
     {
         $fields[] = [
             'key' => 'AppraisalPeriods.AcademicPeriods.AcademicPeriods',
@@ -501,7 +580,7 @@ class StaffAppraisalsTable extends ControllerActionTable
         ];
     }
 
-    public function onExcelGetCode(Event $event, Entity $entity)
+    public function onExcelGetCode(EventInterface $event, Entity $entity)
     {
        return $entity->appraisal_period->academic_period->name;
     }
